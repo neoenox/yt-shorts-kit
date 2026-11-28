@@ -64,9 +64,10 @@ def _cdp():
     return f'http://127.0.0.1:{_port()}'
 
 
-def _profile_key():
-    return (os.environ.get('REVIEW_PROFILE', r'C:\Users\neoen\.chrome-automation'),
+def _profile_key(target=None):
+    base = (os.environ.get('REVIEW_PROFILE', r'C:\Users\neoen\.chrome-automation'),
             os.environ.get('REVIEW_PROFILE_DIR', ''))
+    return base if target is None else base + (target,)
 
 
 def _ensure_chrome(url):
@@ -191,7 +192,7 @@ def submit(script, target, prompt, dry_run=False, timeout=180, video=None):
         return prompt
     if video and target != 'google':
         raise ValueError('動画添付は google のみ対応')
-    with cdp_lock.profile_lock(_profile_key()):
+    with cdp_lock.profile_lock(_profile_key(target)):
         return _submit_locked(script, target, prompt, timeout, video)
 
 

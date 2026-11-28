@@ -304,3 +304,21 @@ def test_ensure_chrome_uses_review_profile_dir(tmp_path, monkeypatch):
     assert '--remote-debugging-port=12345' in calls[0]
     assert f'--user-data-dir={tmp_path / "profile"}' in calls[0]
     assert '--profile-directory=Profile 7' in calls[0]
+
+
+def test_profile_key_separates_targets():
+    assert browser._profile_key('chatgpt') != browser._profile_key('google')
+    assert browser._profile_key() != browser._profile_key('chatgpt')
+
+
+def test_finish_closes_tabs_only_when_opted_in(monkeypatch):
+    from ytkit.review import runner
+
+    called = []
+    monkeypatch.setattr(runner, 'close_review_tabs', lambda: called.append(1))
+    monkeypatch.delenv('REVIEW_CLOSE_TABS', raising=False)
+    runner.finish()
+    assert called == []
+    monkeypatch.setenv('REVIEW_CLOSE_TABS', '1')
+    runner.finish()
+    assert called == [1]

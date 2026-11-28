@@ -3,6 +3,7 @@
 Playwright の sync API はスレッド間で共有できないため、
 複数ターゲットは別プロセスで走らせる。
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -57,5 +58,6 @@ def run_one(script, target, prompt, out_dir, slug, video=None):
 
 
 def finish():
-    """レビュー後のタブ始末。"""
-    close_review_tabs()
+    """レビュー後のタブ始末。共有プロファイルを壊さないため、明示指定時だけ全タブを閉じる。"""
+    if os.environ.get('REVIEW_CLOSE_TABS', '').lower() in ('1', 'true', 'yes'):
+        close_review_tabs()

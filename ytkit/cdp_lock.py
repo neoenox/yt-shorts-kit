@@ -48,12 +48,15 @@ def _unlock(fd):
 
 
 @contextlib.contextmanager
-def profile_lock(key, timeout=DEFAULT_TIMEOUT):
+def profile_lock(key, timeout=None):
     """同じ key の CDP 操作を待ってから実行する。
 
     key は (user-data-dir, profile-directory) のようなタプルを渡す。
-    timeout 秒内に取れなければ TimeoutError。
+    timeout が None なら環境変数 YTKIT_CDP_LOCK_TIMEOUT（既定 600 秒）を使う。
+    取れなければ TimeoutError。
     """
+    if timeout is None:
+        timeout = int(os.environ.get('YTKIT_CDP_LOCK_TIMEOUT', DEFAULT_TIMEOUT))
     path = lock_path(key)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:

@@ -27,3 +27,12 @@ def test_different_profile_keys_do_not_block():
     with cdp_lock.profile_lock(('profile-a', str(os.getpid()))):
         with cdp_lock.profile_lock(('profile-b', str(os.getpid())), timeout=0):
             pass
+
+
+def test_profile_lock_timeout_can_come_from_env(monkeypatch):
+    monkeypatch.setenv('YTKIT_CDP_LOCK_TIMEOUT', '0')
+    key = ('env-timeout', str(os.getpid()))
+    with cdp_lock.profile_lock(key):
+        with pytest.raises(TimeoutError, match='CDP プロファイルが使用中'):
+            with cdp_lock.profile_lock(key):
+                pass
