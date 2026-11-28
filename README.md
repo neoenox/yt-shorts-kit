@@ -69,7 +69,7 @@ uv pip install "yt-shorts-kit @ git+https://github.com/neoenox/yt-shorts-kit@mas
 - 編集可能インストールでは、ここを直すと、使っているプロジェクトにすぐ反映される。動画を作っている最中に、未コミットの編集を置いたままにしない。
 - 直したら、`pytest` を、ここと使っているプロジェクトの両方で回す。両方に変更が要るときは、**ここを先にコミット・push** してから、プロジェクト側をコミットする。
 - 履歴を書き換えない(公開済みのため)。メールアドレスは GitHub の noreply アドレスにしてある。
-- CDP を使うブラウザ操作は Chrome プロファイル単位で直列化される。複数人が同時に使う場合は `REVIEW_PROFILE` / `STUDIO_PROFILE` / `UPLOAD_PROFILE`（必要なら `*_PROFILE_DIR`）を作業ごとに分ける。共有コアは自分が開いたタブだけを閉じ、既存タブは触らない。
+- CDP を使うブラウザ操作は Chrome プロファイル単位で直列化される。複数人が同時に使う場合は `REVIEW_PROFILE` / `REVIEW_VIDEO_PROFILE` / `STUDIO_PROFILE` / `UPLOAD_PROFILE`（必要なら `*_PROFILE_DIR`）を作業ごとに分ける。共有コアは自分が開いたタブだけを閉じ、既存タブは触らない。
 
 ### 検証コマンドと波及チェック
 `python` が Microsoft Store の shim を指す環境では pytest が起動しない。次の Python を共通の検証インタプリタとして使う。
@@ -167,16 +167,21 @@ python -m ytkit.review custom article.md --prompt-file review/prompt.md --slug a
 
 ### 完成動画を Google AI でレビューする
 
-完成動画を `www.google.com/ai` に添付して、字幕・音声・文字の重なり・事実関係など8項目をレビューさせる。
+完成動画を `www.google.com/ai` に添付して、字幕・音声・文字の重なり・事実関係などをレビューさせる。
 
 ```powershell
 python -m ytkit.review video out/short_x.mp4 --slug x --out-dir out
 python -m ytkit.review video out/short_x.mp4 --title "動画の題名" --dry-run
+python -m ytkit.review video out/short_x.mp4 --slug x --upload-timeout 7200 --timeout 900
 ```
 
 各プロジェクトの入口からも呼べます。`scripts/script_review_video.py`（honnoji）、`scripts/script_review_video_common.py`（rakuten）、`script_review_video.py`（detour-lab）です。返答は `review_google_video_<slug>.md` に保存し、一覧にも `google-video` として載ります。
 
-動画のアップロードがあるため、台本レビューより時間がかかります。レビュー用 Chrome で Google にログイン済みであること。
+動画の添付・アップロードは長くかかるため、動画レビューは台本レビュー（`run` / `custom`）と別の Chrome プロファイル・CDP ポートを使います。設定は `REVIEW_VIDEO_CDP_PORT`、`REVIEW_VIDEO_PROFILE`（既定 `C:\Users\neoen\.chrome-automation-video`）、`REVIEW_VIDEO_PROFILE_DIR` です。このプロファイルの初回利用時は Google にログインしてください。ポート未指定なら OS が空きポートを割り当てます。`REVIEW_CLOSE_TABS=1` のときは動画プロファイルのタブも閉じます。
+
+`--upload-timeout`（既定 3600 秒）は添付待ちの目安です。添付 → 依頼文の入力 → アップロード完了待ち → 送信の順に進み、2秒間隔で「アップロード中」表示の消滅と送信ボタンの有効化を確認します。時間を超えても例外にせず警告を出して送信するので、動画が添付されなかった場合は AI が「動画が無い」と返答し、その返答を成果物として確認できます。`--timeout`（既定 600 秒）は送信後の回答待ちです。各段階を `[video-review]` の進捗ログに出します。
+
+設計は `docs/superpowers/specs/2026-11-28-video-review-design.md` にあります。
 
 ### Ask Studio に質問する
 

@@ -53,16 +53,17 @@ def run_parallel(cmd, out_dir, slug, prompts):
     return len(failed)
 
 
-def run_one(script, target, prompt, out_dir, slug, video=None):
+def run_one(script, target, prompt, out_dir, slug, video=None,
+            upload_timeout=3600, timeout=600):
     """単一 target を現在のプロセスで実行して保存する。"""
     if video:
-        answer = submit_video(video, prompt)
+        answer = submit_video(video, prompt, upload_timeout=upload_timeout, timeout=timeout)
     else:
         answer = submit(script, target, prompt)
     save_answer(out_dir, slug, target, answer)
 
 
-def finish():
+def finish(video=False):
     """レビュー後のタブ始末。共有プロファイルを壊さないため、明示指定時だけ全タブを閉じる。"""
     if os.environ.get('REVIEW_CLOSE_TABS', '').lower() in ('1', 'true', 'yes'):
-        close_review_tabs()
+        close_review_tabs(video=video)
