@@ -262,8 +262,8 @@ def test_both_targets_spawn_two_processes(tmp_path, monkeypatch):
     calls = []
 
     class FakeProc:
-        def __init__(self, argv):
-            calls.append(argv)
+        def __init__(self, argv, env=None):
+            calls.append((argv, env))
             self.argv = argv
 
         def wait(self):
@@ -280,8 +280,9 @@ def test_both_targets_spawn_two_processes(tmp_path, monkeypatch):
                    '--out-dir', str(tmp_path)])
     assert rc == 0
     assert len(calls) == 2
-    assert '--target' in calls[0] and calls[0][calls[0].index('--target') + 1] == 'chatgpt'
-    assert '--target' in calls[1] and calls[1][calls[1].index('--target') + 1] == 'google'
+    assert '--target' in calls[0][0] and calls[0][0][calls[0][0].index('--target') + 1] == 'chatgpt'
+    assert '--target' in calls[1][0] and calls[1][0][calls[1][0].index('--target') + 1] == 'google'
+    assert calls[0][1]['REVIEW_CDP_PORT'] == calls[1][1]['REVIEW_CDP_PORT']
 
 
 def test_ensure_chrome_uses_review_profile_dir(tmp_path, monkeypatch):

@@ -196,14 +196,25 @@ def submit(script, target, prompt, dry_run=False, timeout=180, video=None):
         return _submit_locked(script, target, prompt, timeout, video)
 
 
-def _submit_locked(script, target, prompt, timeout, video):
-    """プロファイルロック取得済みの送信本体。"""
-    cfg = TARGETS[target]
-    _ensure_chrome(cfg['url'])
-    from playwright.sync_api import sync_playwright
+def _connect_browser(cfg):
+    """同じプロファイルの Chrome 起動と CDP 接続だけを直列化する。"""
+    with cdp_lock.profile_lock(_profile_key()):
+        _ensure_chrome(cfg['url'])
+        from playwright.sync_api import sync_playwright
+        p = sync_playwright().start()
+        try:
+            browser = p.chromium.connect_over_cdp(_cdp())
+        except Exception:
+            p.stop()
+            raise
+    return p, browser
 
-    with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(_cdp())
+
+def _submit_locked(script, target, prompt, timeout, video):
+    """target 固有のロック取得済みの送信本体。"""
+    cfg = TARGETS[target]
+    p, browser = _connect_browser(cfg)
+    try:
         pg = browser.contexts[0].new_page()
         try:
             pg.goto(cfg['url'], wait_until='domcontentloaded')
@@ -223,6 +234,8 @@ def _submit_locked(script, target, prompt, timeout, video):
             return _chatgpt_answer(pg, before, timeout)
         finally:
             pg.close()
+    finally:
+        p.stop()
 
 
 def close_review_tabs():

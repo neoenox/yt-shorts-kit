@@ -138,7 +138,7 @@ python scripts/script_review.py <slug> --target google
 python scripts/script_review.py <slug> --dry-run       # 依頼文だけ表示
 ```
 
-既定の `both` は2つの子プロセスを起こして ChatGPT と Google AI に同時に送ります。片方だけ先に見たいときは `--target` で指定します。Playwright の sync API はスレッド間で共有できないため、並列化はスレッドではなく別プロセスで行っています。
+既定の `both` は2つの子プロセスを起こして ChatGPT と Google AI に同時に送ります。片方だけ先に見たいときは `--target` で指定します。Playwright の sync API はスレッド間で共有できないため、並列化はスレッドではなく別プロセスで行っています。親プロセスが CDP ポートを1つ決めて両子に渡すので、同じプロファイルで Chrome を二重起動しません。
 
 返答は `<台本のある dir>/review_<target>_<slug>.md` に保存します。ブラウザは CDP 経由で接続し、落ちていれば最小化で起動します。設定は環境変数 `REVIEW_CDP_PORT`、`REVIEW_PROFILE`、`CHROME_PATH` で渡します。
 

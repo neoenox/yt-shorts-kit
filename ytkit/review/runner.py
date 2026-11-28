@@ -24,20 +24,25 @@ def save_answer(out_dir, slug, target, answer):
     return path
 
 
-def _run_child(cmd, out_dir, slug, target, prompt):
+def _run_child(cmd, out_dir, slug, target, prompt, env=None):
     """ compose 済みプロンプトを一時ファイル経由で子に渡す。"""
     tmp = Path(out_dir) / f'_prompt_{target}_{slug}.txt'
     tmp.write_text(prompt, encoding='utf8')
     argv = [sys.executable, '-m', 'ytkit.review'] + cmd + [
         '--slug', slug, '--target', target, '--out-dir', str(out_dir)]
-    return tmp, subprocess.Popen(argv)
+    return tmp, subprocess.Popen(argv, env=env)
 
 
 def run_parallel(cmd, out_dir, slug, prompts):
     """複数 target を別プロセスで同時に実行する。失敗数を返す。"""
+    from .browser import _free_port
+
+    # 同じプロファイルの Chrome を二重起動しないよう、親が CDP ポートを1つ決めて子に渡す。
+    env = os.environ.copy()
+    env.setdefault('REVIEW_CDP_PORT', str(_free_port()))
     children = []
     for target, prompt in prompts.items():
-        children.append((target, *_run_child(cmd, out_dir, slug, target, prompt)))
+        children.append((target, *_run_child(cmd, out_dir, slug, target, prompt, env)))
     failed = []
     for target, tmp, proc in children:
         if proc.wait() != 0:
