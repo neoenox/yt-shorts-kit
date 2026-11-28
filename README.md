@@ -69,6 +69,7 @@ uv pip install "yt-shorts-kit @ git+https://github.com/neoenox/yt-shorts-kit@mas
 - 編集可能インストールでは、ここを直すと、使っているプロジェクトにすぐ反映される。動画を作っている最中に、未コミットの編集を置いたままにしない。
 - 直したら、`pytest` を、ここと使っているプロジェクトの両方で回す。両方に変更が要るときは、**ここを先にコミット・push** してから、プロジェクト側をコミットする。
 - 履歴を書き換えない(公開済みのため)。メールアドレスは GitHub の noreply アドレスにしてある。
+- CDP を使うブラウザ操作は Chrome プロファイル単位で直列化される。複数人が同時に使う場合は `REVIEW_PROFILE` / `STUDIO_PROFILE` / `UPLOAD_PROFILE`（必要なら `*_PROFILE_DIR`）を作業ごとに分ける。共有コアは自分が開いたタブだけを閉じ、既存タブは触らない。
 
 ### 検証コマンドと波及チェック
 `python` が Microsoft Store の shim を指す環境では pytest が起動しない。次の Python を共通の検証インタプリタとして使う。

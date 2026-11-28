@@ -11,6 +11,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from ytkit import cdp_lock
 
 STUDIO_URL = 'https://studio.youtube.com/'
 ASK_LABEL = 'Ask Studio'
@@ -39,6 +40,11 @@ def _port():
 
 def _cdp():
     return f'http://127.0.0.1:{_port()}'
+
+
+def _profile_key():
+    return (os.environ.get('STUDIO_PROFILE', r'C:\Users\neoen\.chrome-gemienox'),
+            os.environ.get('STUDIO_PROFILE_DIR', 'Profile 3'))
 
 
 def _open_chrome():
@@ -125,6 +131,12 @@ def ask(question, timeout=180, dry_run=False):
         raise ValueError('質問が空です')
     if dry_run:
         return question
+    with cdp_lock.profile_lock(_profile_key()):
+        return _ask_locked(question, timeout)
+
+
+def _ask_locked(question, timeout):
+    """プロファイルロック取得済みの本体。"""
     _open_chrome()
     from playwright.sync_api import sync_playwright
 

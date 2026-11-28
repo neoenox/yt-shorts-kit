@@ -282,3 +282,25 @@ def test_both_targets_spawn_two_processes(tmp_path, monkeypatch):
     assert len(calls) == 2
     assert '--target' in calls[0] and calls[0][calls[0].index('--target') + 1] == 'chatgpt'
     assert '--target' in calls[1] and calls[1][calls[1].index('--target') + 1] == 'google'
+
+
+def test_ensure_chrome_uses_review_profile_dir(tmp_path, monkeypatch):
+    chrome = tmp_path / 'chrome.exe'
+    chrome.write_bytes(b'')
+    monkeypatch.setenv('CHROME_PATH', str(chrome))
+    monkeypatch.setenv('REVIEW_PROFILE', str(tmp_path / 'profile'))
+    monkeypatch.setenv('REVIEW_PROFILE_DIR', 'Profile 7')
+    monkeypatch.setattr(browser, '_port', lambda: 12345)
+
+    def refuse(*args, **kwargs):
+        raise OSError('not listening')
+
+    monkeypatch.setattr(browser.socket, 'create_connection', refuse)
+    calls = []
+    monkeypatch.setattr(browser.subprocess, 'Popen', lambda args: calls.append(args))
+
+    browser._ensure_chrome('https://chatgpt.com/')
+    assert calls[0][0] == str(chrome)
+    assert '--remote-debugging-port=12345' in calls[0]
+    assert f'--user-data-dir={tmp_path / "profile"}' in calls[0]
+    assert '--profile-directory=Profile 7' in calls[0]

@@ -3,6 +3,7 @@
 Chrome は CDP 経由で接続する。ポートとプロファイルは環境変数で受ける。
     REVIEW_CDP_PORT  既定 9223
     REVIEW_PROFILE   既定 C:\\Users\\neoen\\.chrome-automation
+    REVIEW_PROFILE_DIR 既定 空（指定時だけ --profile-directory を付ける）
     CHROME_PATH      既定 C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe
 """
 import os
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from ytkit import cdp_lock
 
 TARGETS = {
     'chatgpt': {
@@ -62,6 +64,11 @@ def _cdp():
     return f'http://127.0.0.1:{_port()}'
 
 
+def _profile_key():
+    return (os.environ.get('REVIEW_PROFILE', r'C:\Users\neoen\.chrome-automation'),
+            os.environ.get('REVIEW_PROFILE_DIR', ''))
+
+
 def _ensure_chrome(url):
     try:
         socket.create_connection(('127.0.0.1', _port()), 1).close()
@@ -78,13 +85,13 @@ def _ensure_chrome(url):
     )
     if not Path(exe).exists():
         raise FileNotFoundError(f'Chrome が無い: {exe}')
-    subprocess.Popen([
-        exe,
-        f'--remote-debugging-port={_port()}',
-        f'--user-data-dir={profile}',
-        '--minimize',
-        url,
-    ])
+    directory = os.environ.get('REVIEW_PROFILE_DIR', '')
+    args = [exe, f'--remote-debugging-port={_port()}',
+            f'--user-data-dir={profile}', '--minimize']
+    if directory:
+        args.append(f'--profile-directory={directory}')
+    args.append(url)
+    subprocess.Popen(args)
 
 
 def _wait_enabled_send(pg, selector, limit=240):
@@ -184,6 +191,12 @@ def submit(script, target, prompt, dry_run=False, timeout=180, video=None):
         return prompt
     if video and target != 'google':
         raise ValueError('動画添付は google のみ対応')
+    with cdp_lock.profile_lock(_profile_key()):
+        return _submit_locked(script, target, prompt, timeout, video)
+
+
+def _submit_locked(script, target, prompt, timeout, video):
+    """プロファイルロック取得済みの送信本体。"""
     cfg = TARGETS[target]
     _ensure_chrome(cfg['url'])
     from playwright.sync_api import sync_playwright
@@ -216,10 +229,11 @@ def close_review_tabs():
 
     親プロセスが、すべてのレビューの完了後に1回だけ呼ぶ。
     """
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(_cdp())
-        _close_review_tabs(browser)
+    with cdp_lock.profile_lock(_profile_key()):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(_cdp())
+            _close_review_tabs(browser)
 
 
 def _close_review_tabs(browser):

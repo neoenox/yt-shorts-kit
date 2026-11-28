@@ -8,6 +8,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from ytkit import cdp_lock
 
 STUDIO_URL = 'https://studio.youtube.com/'
 
@@ -197,6 +198,15 @@ def upload(pack, slug='video', publish=False, dry_run=False, timeout=600,
     if dry_run:
         return {'slug': slug, 'title': pack['title_text'],
                 'video': str(pack['video']), 'publish': publish}
+    profile = (os.environ.get('UPLOAD_PROFILE', r'C:\Users\neoen\.chrome-gemienox'),
+               os.environ.get('UPLOAD_PROFILE_DIR', 'Profile 3'))
+    with cdp_lock.profile_lock(profile):
+        return _upload_locked(pack, slug=slug, publish=publish,
+                              timeout=timeout, channel_id=channel_id)
+
+
+def _upload_locked(pack, slug, publish, timeout, channel_id):
+    """プロファイルロック取得済みのアップロード本体。"""
     _ensure_chrome()
     from playwright.sync_api import sync_playwright
 
@@ -212,9 +222,6 @@ def upload(pack, slug='video', publish=False, dry_run=False, timeout=600,
             time.sleep(4)
             _ensure_chrome()
             browser = p.chromium.connect_over_cdp(_cdp(), timeout=30000)
-        for old in list(browser.contexts[0].pages):
-            if 'studio.youtube.com' in old.url:
-                old.close()
         pg = browser.contexts[0].new_page()
         try:
             pg.goto(upload_url(channel_id), wait_until='domcontentloaded')
