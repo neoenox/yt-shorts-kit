@@ -262,8 +262,8 @@ def test_both_targets_spawn_two_processes(tmp_path, monkeypatch):
     calls = []
 
     class FakeProc:
-        def __init__(self, argv):
-            calls.append(argv)
+        def __init__(self, argv, env=None):
+            calls.append((argv, env))
             self.argv = argv
 
         def wait(self):
@@ -274,11 +274,226 @@ def test_both_targets_spawn_two_processes(tmp_path, monkeypatch):
             return 0
 
     monkeypatch.setattr(subprocess, 'Popen', FakeProc)
-    monkeypatch.setattr(cli, 'finish', lambda: None)
+    monkeypatch.setattr(cli, 'finish', lambda **kwargs: None)
     rc = cli.main(['run', str(path), '--adapter', 'honnoji_json',
                    '--project', 'p', '--slug', 's', '--target', 'both',
                    '--out-dir', str(tmp_path)])
     assert rc == 0
     assert len(calls) == 2
-    assert '--target' in calls[0] and calls[0][calls[0].index('--target') + 1] == 'chatgpt'
-    assert '--target' in calls[1] and calls[1][calls[1].index('--target') + 1] == 'google'
+    assert '--target' in calls[0][0] and calls[0][0][calls[0][0].index('--target') + 1] == 'chatgpt'
+    assert '--target' in calls[1][0] and calls[1][0][calls[1][0].index('--target') + 1] == 'google'
+    assert calls[0][1]['REVIEW_CDP_PORT'] == calls[1][1]['REVIEW_CDP_PORT']
+
+
+def test_ensure_chrome_uses_review_profile_dir(tmp_path, monkeypatch):
+    chrome = tmp_path / 'chrome.exe'
+    chrome.write_bytes(b'')
+    monkeypatch.setenv('CHROME_PATH', str(chrome))
+    monkeypatch.setenv('REVIEW_PROFILE', str(tmp_path / 'profile'))
+    monkeypatch.setenv('REVIEW_PROFILE_DIR', 'Profile 7')
+    monkeypatch.setattr(browser, '_port', lambda video=False: 12345)
+
+    def refuse(*args, **kwargs):
+        raise OSError('not listening')
+
+    monkeypatch.setattr(browser.socket, 'create_connection', refuse)
+    calls = []
+    monkeypatch.setattr(browser.subprocess, 'Popen', lambda args: calls.append(args))
+
+    browser._ensure_chrome('https://chatgpt.com/')
+    assert calls[0][0] == str(chrome)
+    assert '--remote-debugging-port=12345' in calls[0]
+    assert f'--user-data-dir={tmp_path / "profile"}' in calls[0]
+    assert '--profile-directory=Profile 7' in calls[0]
+
+
+def test_profile_key_separates_targets():
+    assert browser._profile_key('chatgpt') != browser._profile_key('google')
+    assert browser._profile_key() != browser._profile_key('chatgpt')
+
+
+def test_finish_closes_tabs_only_when_opted_in(monkeypatch):
+    from ytkit.review import runner
+
+    called = []
+    monkeypatch.setattr(runner, 'close_review_tabs',
+                        lambda video=False: called.append(video))
+    monkeypatch.delenv('REVIEW_CLOSE_TABS', raising=False)
+    runner.finish()
+    assert called == []
+    monkeypatch.setenv('REVIEW_CLOSE_TABS', '1')
+    runner.finish()
+    runner.finish(video=True)
+    assert called == [False, True]
+
+
+def test_video_profile_and_port_are_isolated(monkeypatch):
+    """動画レビューは台本レビューと別プロファイル・別ポートを使う。"""
+    from ytkit.review import browser
+
+    for name in ('REVIEW_CDP_PORT', 'REVIEW_VIDEO_CDP_PORT',
+                 'REVIEW_PROFILE', 'REVIEW_VIDEO_PROFILE',
+                 'REVIEW_PROFILE_DIR', 'REVIEW_VIDEO_PROFILE_DIR'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(browser, '_port_cache', None)
+    monkeypatch.setattr(browser, '_video_port_cache', None)
+    ports = iter((9401, 9402))
+    monkeypatch.setattr(browser, '_free_port', lambda: next(ports))
+    assert browser._port() == 9401
+    assert browser._port(True) == 9402
+    assert browser._port() == 9401  # それぞれ同じ実行内で固定される
+    assert browser._cdp(True).endswith(':9402')
+    assert browser._profile_key() != browser._profile_key(video=True)
+
+    monkeypatch.setenv('REVIEW_PROFILE', 'script-profile')
+    monkeypatch.setenv('REVIEW_VIDEO_PROFILE', 'video-profile')
+    assert browser._profile_key('google') != browser._profile_key('google', True)
+
+
+def test_video_cli_passes_separate_timeouts(tmp_path, monkeypatch):
+    from ytkit.review import __main__ as cli
+    video = tmp_path / 'short.mp4'
+    video.write_bytes(b'movie')
+    calls = []
+    monkeypatch.setattr(cli, 'run_one',
+                        lambda *args, **kwargs: calls.append((args, kwargs)))
+    cli.main(['video', str(video), '--slug', 'x', '--out-dir', str(tmp_path)])
+    assert calls[0][0][5] == str(video)
+    assert calls[0][1] == {'upload_timeout': 3600, 'timeout': 600}
+    cli.main(['video', str(video), '--slug', 'x', '--upload-timeout', '7200',
+              '--timeout', '900'])
+    assert calls[1][1] == {'upload_timeout': 7200, 'timeout': 900}
+
+
+def test_wait_attached_matches_split_filename(monkeypatch, capsys):
+    """本文でファイル名が分割されても添付済みと判定し、進捗を出す。"""
+    class FakeBody:
+        def __init__(self, page):
+            self.page = page
+
+        def inner_text(self):
+            return 'short_solo_geminids / 2026.mp4' if self.page.ticks >= 2 else ''
+
+    class FakePage:
+        def __init__(self):
+            self.ticks = 0
+
+        def wait_for_timeout(self, ms):
+            self.ticks += 1
+
+    page = FakePage()
+    monkeypatch.setattr(browser, '_body', lambda pg: FakeBody(pg))
+    browser._wait_attached(page, 'short_solo_geminids2026.mp4', timeout=60, poll=1)
+    assert page.ticks == 2
+    out = capsys.readouterr().out
+    assert 'アップロードを待機中' in out
+    assert 'アップロード完了' in out
+
+
+def test_wait_attached_timeout_only_warns_and_continues(monkeypatch, capsys):
+    class FakePage:
+        def locator(self, selector):
+            raise AssertionError('ブラウザに触れない')
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    browser._wait_attached(FakePage(), 'short.mp4', timeout=0)
+    out = capsys.readouterr().out
+    assert 'アップロード完了を確認できませんでした' in out
+    assert '動画なしで送信を続けます' in out
+
+
+def test_submit_locked_waits_for_upload_before_prompt(tmp_path, monkeypatch):
+    """添付→アップロード完了待ち→入力の順で進める（入力が消されるのを防ぐ）。"""
+    video = tmp_path / 'short.mp4'
+    video.write_bytes(b'movie')
+    order = []
+
+    class FakeNode:
+
+        @property
+        def first(self):
+            return self
+
+        @property
+        def last(self):
+            return self
+
+        def click(self):
+            order.append('attach')
+
+        def count(self):
+            return 1
+
+        def nth(self, i):
+            return self
+
+        def is_visible(self):
+            return True
+
+        def get_attribute(self, name):
+            return '' if name == 'accept' else None
+
+        def set_input_files(self, path):
+            order.append('set-files')
+
+        def fill(self, text):
+            order.append('fill')
+
+    class FakePage:
+        @property
+        def first(self):
+            return FakeNode()
+
+        @property
+        def last(self):
+            return FakeNode()
+
+        def goto(self, *args, **kwargs):
+            pass
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def bring_to_front(self):
+            pass
+
+        def locator(self, selector):
+            return FakeNode()
+
+        def close(self):
+            pass
+
+    class FakeContext:
+        def __init__(self, page):
+            self.page = page
+
+        def new_page(self):
+            return self.page
+
+    class FakeBrowser:
+        def __init__(self, page):
+            self.contexts = [FakeContext(page)]
+
+    class FakePlaywright:
+        def stop(self):
+            pass
+
+    class FakeSend:
+        def click(self):
+            order.append('send')
+
+    page = FakePage()
+    monkeypatch.setattr(browser, '_connect_browser',
+                        lambda cfg, video=False: (FakePlaywright(), FakeBrowser(page)))
+    monkeypatch.setattr(browser, '_wait_attached',
+                        lambda pg, path, timeout=3600: order.append('wait-attach'))
+    monkeypatch.setattr(browser, '_enter_prompt',
+                        lambda pg, selector, prompt, send_selector, limit=300: order.append('enter'))
+    monkeypatch.setattr(browser, '_wait_enabled_send',
+                        lambda pg, selector, limit=240: FakeSend())
+    monkeypatch.setattr(browser, '_google_answer', lambda pg, timeout: '回答')
+    answer = browser._submit_locked({}, 'google', 'prompt', 600, str(video), 3600)
+    assert answer == '回答'
+    assert order == ['attach', 'set-files', 'wait-attach', 'enter', 'send']

@@ -102,6 +102,7 @@ Ask Studio と同じプロファイルを使う。既存 Chrome に接続する�
 `_ensure_chrome()` はまず `127.0.0.1:_port()` への接続を試み、応答があれば何も起動せず戻る。応答が無い場合だけ、指定の実行ファイル・プロファイルで `--remote-debugging-port` / `--user-data-dir` / `--minimize` / `--profile-directory` を付けて起動し、`_chrome_proc` に保持する。
 
 `_stop_owned_chrome()` が停止対象にできるのは `_chrome_proc` が保持する PID だけである。Windows では `taskkill /F /T /PID <pid>`、それ以外では `terminate()` 後に必要なら `kill()` を使う。所有していなければ `False` を返し、何も停止しない。名前やポートで全 Chrome を殺す処理は入れない。
+同じ `UPLOAD_PROFILE` / `UPLOAD_PROFILE_DIR` に対する同時操作は `ytkit.cdp_lock.profile_lock()` で直列化する。ロックは `upload()` の全体（Chrome 起動からページを閉じるまで）で保持し、複数プロセスが同じプロファイルのタブを閉じ合わないようにする。
 
 CDP 接続の失敗は 1 回の接続試行（15 秒）を単位とする。
 
@@ -109,7 +110,7 @@ CDP 接続の失敗は 1 回の接続試行（15 秒）を単位とする。
 2. 自プロセスが起動した Chrome が無ければ、`RuntimeError`（CDP アドレスと `UPLOAD_CDP_PORT` / `UPLOAD_PROFILE` の確認を促すメッセージ。既存 Chrome は停止しない）を出す。
 3. 所有していれば停止し、4 秒待って `_ensure_chrome()` で起動し直し、2 回目の `connect_over_cdp`（30 秒）を行う。再試行はこの 1 回のみ。
 
-接続後は `browser.contexts[0]` の `studio.youtube.com` の既存ページを閉じてから新規ページを開き、処理の `finally` でそのページを閉じる。
+接続後は新規ページだけを開き、処理の `finally` でそのページを閉じる。既存の Studio タブは閉じない。
 
 ## 検証
 
@@ -122,6 +123,7 @@ CDP 接続の失敗は 1 回の接続試行（15 秒）を単位とする。
   - `_stop_owned_chrome` が自分の PID だけを対象にすること
   - CDP 失敗時に、所有 Chrome が無ければ既存ブラウザを再起動しないこと、所有していれば 1 回だけ再起動すること
   - `publish=False` の fail-closed（ラジオ不在／未選択／保存失敗時のテキスト代替なし）と保存後 `#visibility-text` の best-effort 確認
+  - 既存の Studio タブを閉じず、自分が開いたページだけを閉じること
 - 実行コマンド（検証用 Python）:
   ```powershell
   & "C:\Users\neoen\AppData\Local\Programs\Python\Python312\python.exe" -m pytest tests/test_upload.py

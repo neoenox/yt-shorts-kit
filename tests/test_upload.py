@@ -313,11 +313,11 @@ def _upload_page(radio_specs, visibility=None, *, save_ok=True):
     page.get_by_text = get_by_text
     page.wait_for_timeout = lambda ms: None
     page.bring_to_front = lambda: None
-    page.close = lambda: None
+    page.close = lambda: calls.append(('close', 'own'))
     return page, calls, save_ok
 
 
-def _stub_upload_env(monkeypatch, page, calls, save_ok=True):
+def _stub_upload_env(monkeypatch, page, calls, save_ok=True, pages=()):
     monkeypatch.setattr(studio, '_ensure_chrome', lambda: None)
     monkeypatch.setattr(studio, '_body',
                         lambda pg: SimpleNamespace(inner_text=lambda: ''))
@@ -331,7 +331,7 @@ def _stub_upload_env(monkeypatch, page, calls, save_ok=True):
 
     monkeypatch.setattr(studio, '_click_if_ready', click_if_ready)
     connect = lambda *a, **k: SimpleNamespace(
-        contexts=[SimpleNamespace(pages=[], new_page=lambda: page)])
+        contexts=[SimpleNamespace(pages=list(pages), new_page=lambda: page)])
     monkeypatch.setitem(sys.modules, 'playwright', SimpleNamespace())
     monkeypatch.setitem(sys.modules, 'playwright.sync_api', _fake_playwright(connect))
 
@@ -391,3 +391,18 @@ def test_visibility_mismatch_fails_with_video_id(monkeypatch, tmp_path):
 
     with pytest.raises(RuntimeError, match=r'公開設定が 非公開 ではありません.*abc12345678'):
         studio.upload(load_pack(_pack(tmp_path)), channel_id='UC123')
+
+
+def test_existing_studio_tabs_are_not_closed(monkeypatch, tmp_path):
+    existing_calls = []
+    existing = SimpleNamespace(
+        url='https://studio.youtube.com/video/old12345678/edit',
+        close=lambda: existing_calls.append('existing'),
+    )
+    page, calls, save_ok = _upload_page([('非公開', True, False)], visibility='非公開')
+    _stub_upload_env(monkeypatch, page, calls, save_ok, pages=[existing])
+
+    result = studio.upload(load_pack(_pack(tmp_path)), channel_id='UC123')
+    assert result['saved'] is True
+    assert existing_calls == []
+    assert ('close', 'own') in calls

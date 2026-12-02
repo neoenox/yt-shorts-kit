@@ -34,6 +34,10 @@ def _parser():
     vid.add_argument('--slug', default=None)
     vid.add_argument('--title', default='')
     vid.add_argument('--out-dir', default='out')
+    vid.add_argument('--upload-timeout', type=int, default=3600,
+                     help='添付・アップロード待ちの秒数（既定 3600、超過しても送信する）')
+    vid.add_argument('--timeout', type=int, default=600,
+                     help='送信後の回答待ちの秒数（既定 600）')
     vid.add_argument('--dry-run', action='store_true')
 
     st = sub.add_parser('studio', help='YouTube Studio の Ask Studio に質問する')
@@ -113,11 +117,15 @@ def main(argv=None):
         rc = run_parallel(cmd, a.out_dir, a.slug, prompts)
     else:
         target = next(iter(prompts))
-        run_one(script, target, prompts[target], a.out_dir, a.slug, video)
+        args = [script, target, prompts[target], a.out_dir, a.slug, video]
+        if a.cmd == 'video':
+            run_one(*args, upload_timeout=a.upload_timeout, timeout=a.timeout)
+        else:
+            run_one(*args)
         rc = 0
 
     if rc == 0:
-        finish()
+        finish(video=(a.cmd == 'video'))
     return rc
 
 

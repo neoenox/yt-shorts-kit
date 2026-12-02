@@ -3,6 +3,7 @@
 Playwright の sync API はスレッド間で共有できないため、
 複数ターゲットは別プロセスで走らせる。
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -23,20 +24,25 @@ def save_answer(out_dir, slug, target, answer):
     return path
 
 
-def _run_child(cmd, out_dir, slug, target, prompt):
+def _run_child(cmd, out_dir, slug, target, prompt, env=None):
     """ compose 済みプロンプトを一時ファイル経由で子に渡す。"""
     tmp = Path(out_dir) / f'_prompt_{target}_{slug}.txt'
     tmp.write_text(prompt, encoding='utf8')
     argv = [sys.executable, '-m', 'ytkit.review'] + cmd + [
         '--slug', slug, '--target', target, '--out-dir', str(out_dir)]
-    return tmp, subprocess.Popen(argv)
+    return tmp, subprocess.Popen(argv, env=env)
 
 
 def run_parallel(cmd, out_dir, slug, prompts):
     """複数 target を別プロセスで同時に実行する。失敗数を返す。"""
+    from .browser import _free_port
+
+    # 同じプロファイルの Chrome を二重起動しないよう、親が CDP ポートを1つ決めて子に渡す。
+    env = os.environ.copy()
+    env.setdefault('REVIEW_CDP_PORT', str(_free_port()))
     children = []
     for target, prompt in prompts.items():
-        children.append((target, *_run_child(cmd, out_dir, slug, target, prompt)))
+        children.append((target, *_run_child(cmd, out_dir, slug, target, prompt, env)))
     failed = []
     for target, tmp, proc in children:
         if proc.wait() != 0:
@@ -47,15 +53,17 @@ def run_parallel(cmd, out_dir, slug, prompts):
     return len(failed)
 
 
-def run_one(script, target, prompt, out_dir, slug, video=None):
+def run_one(script, target, prompt, out_dir, slug, video=None,
+            upload_timeout=3600, timeout=600):
     """単一 target を現在のプロセスで実行して保存する。"""
     if video:
-        answer = submit_video(video, prompt)
+        answer = submit_video(video, prompt, upload_timeout=upload_timeout, timeout=timeout)
     else:
         answer = submit(script, target, prompt)
     save_answer(out_dir, slug, target, answer)
 
 
-def finish():
-    """レビュー後のタブ始末。"""
-    close_review_tabs()
+def finish(video=False):
+    """レビュー後のタブ始末。共有プロファイルを壊さないため、明示指定時だけ全タブを閉じる。"""
+    if os.environ.get('REVIEW_CLOSE_TABS', '').lower() in ('1', 'true', 'yes'):
+        close_review_tabs(video=video)
