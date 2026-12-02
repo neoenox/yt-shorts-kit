@@ -105,6 +105,7 @@ uv pip install "yt-shorts-kit @ git+https://github.com/neoenox/yt-shorts-kit@mas
 長尺 `vp`、Short 描画 `make_short` / `make_short2`、`hn_text`、`rich_text` などの描画コアは、すでにここへ移行済みです。モジュール名は変えず、プロジェクト側の `scripts/<名前>.py` を薄い入口にして呼びます。
 各プロジェクトはチャンネル固有の値を `channel.toml` に置き、コアはそれを読む。実行ファイル・サービスの場所は環境変数で渡します。
 手順書・確認の仕組み・比較対象チャンネルやキーワードなどチャンネル固有のものは、各プロジェクトに残す。YouTube API の呼び出しと集計の部品だけをここで共有する。
+- 動画制作の共通規範は [`docs/VIDEO_PRODUCTION_STANDARD.md`](docs/VIDEO_PRODUCTION_STANDARD.md) を正本とする。規約ゲート・承認・公開処理は各プロジェクトに残す。
 
 ## 変えるときの決まり
 - 全リポジトリに効く。変更したら両方の `pytest` を回す（`tests/test_kit.py` は移行前の出力文字列、`tests/test_core.py` はytcore のテキスト整形・字幕境界・ロックを確かめている）。
