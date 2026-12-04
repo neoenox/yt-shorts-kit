@@ -141,7 +141,8 @@ def _ask_locked(question, timeout):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(_cdp())
+        from ytkit.review.browser import connect_cdp
+        browser = connect_cdp(p, _cdp())
         studio_pages = [page for page in browser.contexts[0].pages
                         if 'studio.youtube.com' in page.url]
         pg = studio_pages[-1] if studio_pages else None
