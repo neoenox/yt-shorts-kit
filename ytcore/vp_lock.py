@@ -48,7 +48,7 @@ def _read(path):
                 try:
                     os.lseek(fd, 0, os.SEEK_SET)
                     first = os.read(fd, 1)
-                    os.lseek(fd, 1 if first == b'\\0' else 0, os.SEEK_SET)
+                    os.lseek(fd, 1 if first == b'\\' else 0, os.SEEK_SET)
                 except OSError:
                     # The locked byte may be unreadable while another process
                     # holds it; metadata is deliberately stored after byte 0.
