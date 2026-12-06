@@ -266,6 +266,170 @@ def test_freevideo_base_url_comes_from_env(monkeypatch):
     assert seen == ['http://example:9/queue']
 
 
+# ---- freevideo 完了ポーリング（共通 API）
+
+class _FVServer:
+    """GET をスタブする。history/<pid> には状態のリストを順に返す。"""
+
+    def __init__(self, states=None, down=()):
+        self.states = {pid: list(seq) for pid, seq in (states or {}).items()}
+        self.down = set(down)
+        self.calls = []
+
+    def get(self, path, base=None, timeout=30):
+        self.calls.append(path)
+        if path.startswith('/history/'):
+            pid = path.rsplit('/', 1)[-1]
+            if pid in self.down:
+                raise OSError('history down')
+            seq = self.states.get(pid, [])
+            return {pid: seq.pop(0)} if seq else {}
+        if '/queue' in path and 'queue' in self.down:
+            raise OSError('queue down')
+        return {'queue_running': [], 'queue_pending': []}
+
+
+def _fv_entry(root, filename, status='success', messages=None):
+    (root / filename).write_bytes(b'mp4-bytes')
+    st = {'status_str': status}
+    if messages is not None:
+        st['messages'] = messages
+    return {'status': st,
+            'outputs': {'2': {'images': [{'filename': filename, 'subfolder': ''}]}}}
+
+
+def test_wait_for_clip_success_copies_to_dest(tmp_path, monkeypatch):
+    out = tmp_path / 'fvout'
+    out.mkdir()
+    entry = _fv_entry(out, 'v.mp4')
+    srv = _FVServer({'pid1': [entry]})
+    monkeypatch.setattr(freevideo, 'get', srv.get)
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+
+    dest = tmp_path / 'clips' / 'clip1.mp4'
+    got = freevideo.wait_for_clip('pid1', dest, output_root=out)
+    assert got == dest
+    assert dest.read_bytes() == b'mp4-bytes'
+    assert srv.calls == ['/history/pid1']   # 成功したら /queue は不要
+
+
+def test_wait_for_clip_waits_until_history_appears(tmp_path, monkeypatch):
+    out = tmp_path / 'fvout'
+    out.mkdir()
+    entry = _fv_entry(out, 'v.mp4')
+    srv = _FVServer({'pid2': [{}, entry]})
+    monkeypatch.setattr(freevideo, 'get', srv.get)
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+    logs = []
+
+    got = freevideo.wait_for_clip('pid2', output_root=out, log=logs.append)
+    assert got == out / 'v.mp4'
+    assert srv.calls == ['/history/pid2', '/queue', '/history/pid2']
+    assert logs == ['pid2: waiting']
+
+
+def test_wait_for_clip_error_and_missing_output(tmp_path, monkeypatch):
+    out = tmp_path / 'fvout'
+    out.mkdir()
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+
+    err = {'status': {'status_str': 'error', 'messages': ['RAM guard: pressure']},
+           'outputs': {}}
+    monkeypatch.setattr(freevideo, 'get', _FVServer({'e': [err]}).get)
+    with pytest.raises(freevideo.ClipFailed) as ei:
+        freevideo.wait_for_clip('e')
+    assert ei.value.status == 'error' and 'RAM guard' in str(ei.value)
+
+    no_mp4 = {'status': {'status_str': 'success'}, 'outputs': {'1': {'images': [{'filename': 'x.png'}]}}}
+    monkeypatch.setattr(freevideo, 'get', _FVServer({'m': [no_mp4]}).get)
+    with pytest.raises(freevideo.ClipFailed) as mi:
+        freevideo.wait_for_clip('m', output_root=out)
+    assert mi.value.status == 'output_missing'
+
+    (out / 'empty.mp4').write_bytes(b'')
+    empty = {'status': {'status_str': 'success'},
+             'outputs': {'1': {'images': [{'filename': 'empty.mp4'}]}}}
+    monkeypatch.setattr(freevideo, 'get', _FVServer({'z': [empty]}).get)
+    with pytest.raises(freevideo.ClipFailed, match='output_missing'):
+        freevideo.wait_for_clip('z', output_root=out)
+
+
+def test_wait_for_clip_server_down_and_timeout(monkeypatch):
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+    monkeypatch.setattr(freevideo, 'get', _FVServer(down=('history', 'queue')).get)
+    with pytest.raises(freevideo.ClipFailed, match='server_down'):
+        freevideo.wait_for_clip('d')
+
+    monkeypatch.setattr(freevideo, 'get', _FVServer().get)
+    with pytest.raises(freevideo.ClipFailed, match='timeout'):
+        freevideo.wait_for_clip('t', limit=0.01, poll=0)
+
+
+def test_watch_jobs_saves_successes_and_records_failures(tmp_path, monkeypatch):
+    out = tmp_path / 'fvout'
+    out.mkdir()
+    good = _fv_entry(out, 'v.mp4')
+    bad = {'status': {'status_str': 'error'}, 'outputs': {}}
+    srv = _FVServer({'p1': [good], 'p2': [bad]})
+    monkeypatch.setattr(freevideo, 'get', srv.get)
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+
+    dest_dir = tmp_path / 'clips'
+    dest_dir.mkdir()
+    old_clip = dest_dir / 'clip1.mp4'
+    old_clip.write_bytes(b'old')
+    logs = []
+    result = freevideo.watch_jobs({'clip1': 'p1', 'clip2': 'p2'}, dest_dir,
+                                  output_root=out, log=logs.append)
+
+    assert result['failed'] == {'clip2': 'error'}
+    assert result['ok']['clip1'] == old_clip
+    assert old_clip.read_bytes() == b'mp4-bytes'
+    assert len(list((dest_dir / 'old').glob('*.mp4'))) == 1
+    assert any('TIMEOUT' not in line and 'saved' in line for line in logs)
+
+
+def test_watch_jobs_polls_all_jobs_each_cycle(tmp_path, monkeypatch):
+    """先頭ジョブが止まっても、後続の完了済みジョブは保存される。"""
+    out = tmp_path / 'fvout'
+    out.mkdir()
+    good = _fv_entry(out, 'v.mp4')
+    # p1 は履歴に出ないまま、p2 だけ完了している。
+    srv = _FVServer({'p2': [good]})
+    monkeypatch.setattr(freevideo, 'get', srv.get)
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+
+    dest_dir = tmp_path / 'clips'
+    result = freevideo.watch_jobs({'clip1': 'p1', 'clip2': 'p2'}, dest_dir,
+                                  output_root=out, timeout=0)
+
+    assert result['ok'] == {'clip2': dest_dir / 'clip2.mp4'}
+    assert (dest_dir / 'clip2.mp4').read_bytes() == b'mp4-bytes'
+    assert result['failed'] == {'clip1': 'timeout'}
+
+
+def test_watch_jobs_stops_when_server_is_down(tmp_path, monkeypatch):
+    srv = _FVServer(down=('queue',))
+    monkeypatch.setattr(freevideo, 'get', srv.get)
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+
+    result = freevideo.watch_jobs({'clip1': 'p1', 'clip2': 'p2'}, tmp_path / 'clips',
+                                  output_root=tmp_path, timeout=0)
+    assert result['ok'] == {}
+    assert result['failed'] == {'clip1': 'server_down', 'clip2': 'server_down'}
+
+
+def test_wait_still_returns_entry_and_status(tmp_path, monkeypatch):
+    """既存 wait() の (entry, status_str) 契约は壊さない。"""
+    out = tmp_path / 'fvout'
+    out.mkdir()
+    entry = _fv_entry(out, 'v.mp4')
+    monkeypatch.setattr(freevideo, 'get', _FVServer({'p': [entry]}).get)
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+    got, status = freevideo.wait('p')
+    assert got == entry and status == 'success'
+
+
 class _Bytes(bytes):
     def read(self):
         return self

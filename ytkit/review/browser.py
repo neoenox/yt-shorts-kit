@@ -314,11 +314,25 @@ def _connect_browser(cfg, video=False):
         from playwright.sync_api import sync_playwright
         p = sync_playwright().start()
         try:
-            browser = p.chromium.connect_over_cdp(_cdp(video))
+            browser = connect_cdp(p, _cdp(video))
         except Exception:
             p.stop()
             raise
-    return p, browser
+        return p, browser
+
+
+def connect_cdp(p, cdp_url, tries=15, delay=2):
+    """Chrome 起動直後は CDP ポートが開くまで数秒かかることがある（ECONNREFUSED）。
+    connect_over_cdp を遅延付きでリトライする。失敗時は最後の例外を投げる。"""
+    last = None
+    for _ in range(tries):
+        try:
+            return p.chromium.connect_over_cdp(cdp_url)
+        except Exception as e:
+            last = e
+            time.sleep(delay)
+    raise last
+
 
 
 def _submit_locked(script, target, prompt, timeout, video, upload_timeout=3600):
