@@ -18,7 +18,7 @@
 | API | 用途 |
 |---|---|
 | `freevideo.wait_for_clip(pid, dest=None, ...)` | 1 ジョブをポーリングし、成功した mp4 のパス（dest 指定ならコピー先）を返す。失敗は `ClipFailed` |
-| `freevideo.watch_jobs(jobs, out_dir, ...)` | `name -> prompt_id` を順にポーリングして `<out_dir>/<name>.mp4` へ保存。既存ファイルは `old/` へ退避 |
+| `freevideo.watch_jobs(jobs, out_dir, ...)` | `name -> prompt_id` を毎周期まとめてポーリングして `<out_dir>/<name>.mp4` へ保存。既存ファイルは `old/` へ退避 |
 | `freevideo.wait(pid, ...)` | 旧来の `(entry, status_str)`。互換用 |
 
 `wait_for_clip` は `status_str == 'success'` かつ mp4 が存在して 0 バイトでないことを確認してから返ります。`error` / サーバー停止 / タイムアウト / 出力不備は `ClipFailed` を投げ、`e.status` で理由を判定できます。複数ジョブをセッションをまたいで監視するときは `watch_jobs` の `log` に `print` を渡して進捗を残してください。

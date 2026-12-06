@@ -389,6 +389,36 @@ def test_watch_jobs_saves_successes_and_records_failures(tmp_path, monkeypatch):
     assert any('TIMEOUT' not in line and 'saved' in line for line in logs)
 
 
+def test_watch_jobs_polls_all_jobs_each_cycle(tmp_path, monkeypatch):
+    """先頭ジョブが止まっても、後続の完了済みジョブは保存される。"""
+    out = tmp_path / 'fvout'
+    out.mkdir()
+    good = _fv_entry(out, 'v.mp4')
+    # p1 は履歴に出ないまま、p2 だけ完了している。
+    srv = _FVServer({'p2': [good]})
+    monkeypatch.setattr(freevideo, 'get', srv.get)
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+
+    dest_dir = tmp_path / 'clips'
+    result = freevideo.watch_jobs({'clip1': 'p1', 'clip2': 'p2'}, dest_dir,
+                                  output_root=out, timeout=0)
+
+    assert result['ok'] == {'clip2': dest_dir / 'clip2.mp4'}
+    assert (dest_dir / 'clip2.mp4').read_bytes() == b'mp4-bytes'
+    assert result['failed'] == {'clip1': 'timeout'}
+
+
+def test_watch_jobs_stops_when_server_is_down(tmp_path, monkeypatch):
+    srv = _FVServer(down=('queue',))
+    monkeypatch.setattr(freevideo, 'get', srv.get)
+    monkeypatch.setattr(freevideo.time, 'sleep', lambda sec: None)
+
+    result = freevideo.watch_jobs({'clip1': 'p1', 'clip2': 'p2'}, tmp_path / 'clips',
+                                  output_root=tmp_path, timeout=0)
+    assert result['ok'] == {}
+    assert result['failed'] == {'clip1': 'server_down', 'clip2': 'server_down'}
+
+
 def test_wait_still_returns_entry_and_status(tmp_path, monkeypatch):
     """既存 wait() の (entry, status_str) 契约は壊さない。"""
     out = tmp_path / 'fvout'

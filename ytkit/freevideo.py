@@ -197,9 +197,11 @@ def wait_for_clip(pid, dest=None, *, base=None, output_root=None, limit=3600,
 
 def watch_jobs(jobs, out_dir, *, base=None, output_root=None, interval=60,
                timeout=14400, log=None, rotate_old=True):
-    """name -> prompt_id のジョブを順にポーリングし、<out_dir>/<name>.mp4 へ置く。
+    """name -> prompt_id のジョブを、毎周期まとめてポーリングする。
 
-    既存の mp4 は <out_dir>/old/ へ退避してから保存する（rotate_old=True）。
+    未完了の全ジョブを同じ周期で確認するので、1本が履歴に出ないまま止まっても、
+    後続の完了済みクリップは待たされない。<out_dir>/<name>.mp4 へ保存し、
+    既存の mp4 は <out_dir>/old/ へ退避してから置く（rotate_old=True）。
     例外は投げず、戻り値 {'ok': {name: Path}, 'failed': {name: status}} で返す。
     セッションをまたぐ監視では、呼び出し側が log に print を渡して進捗を残すこと。
     """
@@ -207,34 +209,71 @@ def watch_jobs(jobs, out_dir, *, base=None, output_root=None, interval=60,
     outdir.mkdir(parents=True, exist_ok=True)
     pending = dict(jobs)
     ok, failed = {}, {}
+    waiting = set()
     t0 = time.time()
     if log:
         log('watching %d jobs -> %s (interval %ss)' % (len(jobs), outdir, interval))
 
     while pending:
-        remaining = timeout - (time.time() - t0)
-        if remaining <= 0:
-            break
+        missing = False
         for name in list(pending):
+            pid = pending[name]
             try:
-                src = wait_for_clip(pending[name], base=base, output_root=output_root,
-                                    limit=remaining, poll=interval, log=log)
-            except ClipFailed as exc:
-                failed[name] = exc.status
+                h = get('/history/' + pid, base)
+            except Exception:
+                h = {}
+            entry = h.get(pid) if isinstance(h, dict) else None
+            if entry is None:
+                missing = True
+                if name not in waiting:
+                    waiting.add(name)
+                    if log:
+                        log('%s: waiting' % name)
+                continue
+            waiting.discard(name)
+            status = status_of(entry)
+            if status == 'success':
+                src = video_of(entry, output_root)
+                try:
+                    usable = src is not None and src.is_file() and src.stat().st_size > 0
+                except OSError:
+                    usable = False
+                if not usable:
+                    failed[name] = 'output_missing'
+                    del pending[name]
+                    if log:
+                        log('%s: output_missing (%s)' % (name, src))
+                    continue
+                dest = outdir / ('%s.mp4' % name)
+                if rotate_old and dest.exists():
+                    old = outdir / 'old'
+                    old.mkdir(exist_ok=True)
+                    shutil.move(str(dest), str(old / ('%s_%d.mp4' % (name, int(time.time())))))
+                shutil.copy2(src, dest)
+                ok[name] = dest
                 del pending[name]
                 if log:
-                    log('%s: %s' % (name, exc))
-                continue
-            dest = outdir / ('%s.mp4' % name)
-            if rotate_old and dest.exists():
-                old = outdir / 'old'
-                old.mkdir(exist_ok=True)
-                shutil.move(str(dest), str(old / ('%s_%d.mp4' % (name, int(time.time())))))
-            shutil.copy2(src, dest)
-            ok[name] = dest
-            del pending[name]
-            if log:
-                log('%s: saved <- %s (%d bytes)' % (name, src.name, src.stat().st_size))
+                    log('%s: saved <- %s (%d bytes)' % (name, src.name, src.stat().st_size))
+            elif status in ERROR_STATUSES:
+                failed[name] = status
+                del pending[name]
+                if log:
+                    log('%s: %s' % (name, ClipFailed(pid, status, entry)))
+        if not pending:
+            break
+        # 履歴にまだ出ないジョブがあるときだけ、サーバー生存を1回確認する。
+        if missing:
+            try:
+                get('/queue', base)
+            except Exception:
+                for name in pending:
+                    failed[name] = 'server_down'
+                    if log:
+                        log('%s: server_down' % name)
+                return {'ok': ok, 'failed': failed}
+        if time.time() - t0 >= timeout:
+            break
+        time.sleep(interval)
 
     for name in pending:
         failed[name] = 'timeout'
