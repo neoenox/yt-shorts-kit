@@ -404,6 +404,129 @@ def test_wait_attached_timeout_only_warns_and_continues(monkeypatch, capsys):
     assert '動画なしで送信を続けます' in out
 
 
+def _login_page(service_login, account):
+    """ログイン状態の判定に必要な locator().count() だけを持つ偽ページ。"""
+
+    class Locator:
+        def __init__(self, count):
+            self._count = count
+
+        def count(self):
+            return self._count
+
+    class Page:
+        def locator(self, selector):
+            if 'ServiceLogin' in selector:
+                return Locator(service_login)
+            return Locator(account)
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    return Page()
+
+
+def test_login_state_detects_anonymous():
+    assert browser._login_state(_login_page(1, 0)) == 'out'
+
+
+def test_login_state_detects_signed_in():
+    assert browser._login_state(_login_page(0, 1)) == 'in'
+
+
+def test_require_login_blocks_anonymous(monkeypatch, capsys):
+    """未ログインのまま動画を送ると「添付されていない」回答をレビューとして保存してしまう。"""
+    monkeypatch.delenv('REVIEW_ALLOW_ANONYMOUS', raising=False)
+    try:
+        browser._require_login('out')
+    except RuntimeError as e:
+        assert 'ログイン' in str(e)
+        assert '回数制限' in str(e)
+    else:
+        raise AssertionError('RuntimeError が出ない')
+    out = capsys.readouterr().out
+    assert out == ''  # 止めるときはログを出さず例外に集約する
+
+
+def test_require_login_warns_for_unknown_state(monkeypatch, capsys):
+    monkeypatch.delenv('REVIEW_ALLOW_ANONYMOUS', raising=False)
+    browser._require_login('unknown')  # 判定できないだけでは止めない
+    out = capsys.readouterr().out
+    assert 'ログイン状態を確認できない' in out
+
+
+def test_require_login_allows_anonymous_with_opt_in(monkeypatch, capsys):
+    monkeypatch.setenv('REVIEW_ALLOW_ANONYMOUS', '1')
+    browser._require_login('out')
+    out = capsys.readouterr().out
+    assert 'REVIEW_ALLOW_ANONYMOUS' in out
+
+
+def test_submit_locked_stops_before_upload_when_anonymous(tmp_path, monkeypatch):
+    video = tmp_path / 'short.mp4'
+    video.write_bytes(b'movie')
+    order = []
+
+    class FakePage:
+        def goto(self, *args, **kwargs):
+            pass
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def bring_to_front(self):
+            pass
+
+        def close(self):
+            pass
+
+    class FakeContext:
+        def __init__(self, page):
+            self.page = page
+
+        def new_page(self):
+            return self.page
+
+    class FakeBrowser:
+        def __init__(self, page):
+            self.contexts = [FakeContext(page)]
+
+    class FakePlaywright:
+        def stop(self):
+            pass
+
+    monkeypatch.delenv('REVIEW_ALLOW_ANONYMOUS', raising=False)
+    monkeypatch.setattr(browser, '_connect_browser',
+                        lambda cfg, video=False: (FakePlaywright(), FakeBrowser(FakePage())))
+    monkeypatch.setattr(browser, '_login_state', lambda pg, limit=10: 'out')
+    monkeypatch.setattr(browser, '_attach_video',
+                        lambda pg, path: order.append('attach'))
+    monkeypatch.setattr(browser, '_enter_prompt',
+                        lambda *args, **kwargs: order.append('enter'))
+    try:
+        browser._submit_locked({}, 'google', 'prompt', 600, str(video), 3600)
+    except RuntimeError as e:
+        assert 'ログイン' in str(e)
+    else:
+        raise AssertionError('RuntimeError が出ない')
+    assert order == []  # 添付も送信もしない
+
+
+def test_wait_attached_accepts_chip_without_body_text(monkeypatch, capsys):
+    """本文にファイル名が出なくても、添付チップがあれば完了とみなす。"""
+    class FakePage:
+        def evaluate(self, expression, arg=None):
+            return arg == 'short.mp4'
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    monkeypatch.setattr(browser, '_body', lambda pg: type('B', (), {'inner_text': lambda self: ''})())
+    browser._wait_attached(FakePage(), 'short.mp4', timeout=10, poll=1)
+    out = capsys.readouterr().out
+    assert 'アップロード完了（チップ確認）' in out
+
+
 def test_submit_locked_waits_for_upload_before_prompt(tmp_path, monkeypatch):
     """添付→アップロード完了待ち→入力の順で進める（入力が消されるのを防ぐ）。"""
     video = tmp_path / 'short.mp4'
@@ -487,6 +610,7 @@ def test_submit_locked_waits_for_upload_before_prompt(tmp_path, monkeypatch):
     page = FakePage()
     monkeypatch.setattr(browser, '_connect_browser',
                         lambda cfg, video=False: (FakePlaywright(), FakeBrowser(page)))
+    monkeypatch.setattr(browser, '_login_state', lambda pg, limit=10: 'in')
     monkeypatch.setattr(browser, '_wait_attached',
                         lambda pg, path, timeout=3600: order.append('wait-attach'))
     monkeypatch.setattr(browser, '_enter_prompt',

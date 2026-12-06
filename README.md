@@ -191,9 +191,11 @@ python -m ytkit.review video out/short_x.mp4 --slug x --upload-timeout 7200 --ti
 
 各プロジェクトの入口からも呼べます。`scripts/script_review_video.py`（honnoji）、`scripts/script_review_video_common.py`（rakuten）、`script_review_video.py`（detour-lab）です。返答は `review_google_video_<slug>.md` に保存し、一覧にも `google-video` として載ります。
 
-動画の添付・アップロードは長くかかるため、動画レビューは台本レビュー（`run` / `custom`）と別の Chrome プロファイル・CDP ポートを使います。設定は `REVIEW_VIDEO_CDP_PORT`、`REVIEW_VIDEO_PROFILE`（既定 `C:\Users\neoen\.chrome-automation-video`）、`REVIEW_VIDEO_PROFILE_DIR` です。このプロファイルの初回利用時は Google にログインしてください。ポート未指定なら OS が空きポートを割り当てます。`REVIEW_CLOSE_TABS=1` のときは動画プロファイルのタブも閉じます。
+動画の添付・アップロードは長くかかるため、動画レビューは台本レビュー（`run` / `custom`）と別の Chrome プロファイル・CDP ポートを使います。設定は `REVIEW_VIDEO_CDP_PORT`、`REVIEW_VIDEO_PROFILE`（既定 `C:\Users\neoen\.chrome-automation-video`）、`REVIEW_VIDEO_PROFILE_DIR` です。ポート未指定なら OS が空きポートを割り当てます。`REVIEW_CLOSE_TABS=1` のときは動画プロファイルのタブも閉じます。
 
-`--upload-timeout`（既定 3600 秒）は添付待ちの目安です。添付 → 依頼文の入力 → アップロード完了待ち → 送信の順に進み、2秒間隔で「アップロード中」表示の消滅と送信ボタンの有効化を確認します。時間を超えても例外にせず警告を出して送信するので、動画が添付されなかった場合は AI が「動画が無い」と返答し、その返答を成果物として確認できます。`--timeout`（既定 600 秒）は送信後の回答待ちです。各段階を `[video-review]` の進捗ログに出します。
+このプロファイルは **Google にログインした状態で使ってください**。匿名のままだとアップロードが回数制限に掛かり、添付は成功したように見えるのに AI が「動画が添付されていません」と答えることがあります（2026-12-04 に4連続）。そのため送信前にログイン状態を確認し、未ログインならアップロードの前に止めます。匿名のまま試したいときだけ `REVIEW_ALLOW_ANONYMOUS=1` を指定してください（警告を出して続行します）。
+
+`--upload-timeout`（既定 3600 秒）は添付待ちの目安です。添付 → 依頼文の入力 → アップロード完了待ち → 送信の順に進み、2秒間隔で添付チップの存在（`aria-label` にファイル名を含む要素）と「アップロード中」表示の消滅を確認します。時間を超えても例外にせず警告を出して送信するので、動画が添付されなかった場合は AI が「動画が無い」と返答し、その返答を成果物として確認できます。`--timeout`（既定 600 秒）は送信後の回答待ちです。各段階を `[video-review]` の進捗ログに出します。
 
 設計は `docs/superpowers/specs/2026-11-28-video-review-design.md` にあります。
 
