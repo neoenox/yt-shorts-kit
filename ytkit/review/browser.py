@@ -236,6 +236,63 @@ def _norm_text(value):
     return ''.join(ch for ch in value if ch.isalnum()).lower()
 
 
+def _video_profile():
+    """動画レビュー用の Chrome プロファイルのパス。"""
+    _, profile_env, _, default = SETTINGS[True]
+    return os.environ.get(profile_env, default)
+
+
+def _login_state(pg, limit=10):
+    """Google にログインしているかを 'in' / 'out' / 'unknown' で返す。
+
+    匿名のままだと動画のアップロードが回数制限に掛かり、添付は成功したように
+    見えるのに AI が「動画が添付されていません」と答える（2026-12-04 に4連続）。
+    """
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if pg.locator('a[href*="ServiceLogin"]').count():
+            return 'out'
+        if pg.locator('a[aria-label*="Google アカウント"], '
+                      'a[aria-label*="Google Account"]').count():
+            return 'in'
+        pg.wait_for_timeout(1000)
+    return 'unknown'
+
+
+def _require_login(state):
+    """動画レビューはログインを前提にする。未ログインなら送信前に止める。
+
+    止めずに送ると、添付が無いまま回答が返り、それをレビュー結果として保存してしまう。
+    REVIEW_ALLOW_ANONYMOUS=1 のときだけ警告して続行する。
+    """
+    if state == 'in':
+        return
+    detail = '未ログイン（匿名）' if state == 'out' else 'ログイン状態を確認できない'
+    msg = (f'[video-review] {detail}: {_video_profile()} で Google にログインしてください。'
+           '匿名の動画アップロードは回数制限があり、動画が添付されないまま'
+           '「動画が添付されていません」という回答になることがあります')
+    if os.environ.get('REVIEW_ALLOW_ANONYMOUS', '').lower() in ('1', 'true', 'yes'):
+        print(msg + '（REVIEW_ALLOW_ANONYMOUS により続行）', flush=True)
+        return
+    if state == 'out':
+        raise RuntimeError(msg)
+    print(msg, flush=True)
+
+
+def _chip_attached(pg, name):
+    """添付チップ（aria-label にファイル名を含む要素）が DOM にあるか。
+
+    本文の文字列一致だけだと、アップロードがサーバー側で拒否されても
+    チップの文字で「添付済み」に見える。要素の存在で確かめる。
+    """
+    try:
+        return bool(pg.evaluate(
+            '(name) => Array.from(document.querySelectorAll("[aria-label]"))'
+            '.some(el => (el.getAttribute("aria-label") || "").includes(name))', name))
+    except Exception:
+        return False
+
+
 def _wait_attached(pg, path, timeout=3600, poll=3):
     """添付した動画が入力欄に載り、アップロード中表示が消えるまで待つ。
 
@@ -258,13 +315,14 @@ def _wait_attached(pg, path, timeout=3600, poll=3):
             body = ''
         uploading = any(marker in body for marker in UPLOADING_MARKERS)
         flat = _norm_text(body)
-        attached = _norm_text(stem) in flat or _norm_text(name) in flat
+        chip = _chip_attached(pg, name)
+        attached = chip or _norm_text(stem) in flat or _norm_text(name) in flat
         current = 'uploading' if uploading else ('attached' if attached else 'waiting-attach')
         if current != state:
             print(f'[video-review] {current}', flush=True)
             state = current
         if attached and not uploading:
-            print('[video-review] アップロード完了', flush=True)
+            print('[video-review] アップロード完了' + ('（チップ確認）' if chip else ''), flush=True)
             return
     print(f'[video-review] アップロード完了を確認できませんでした（{timeout} 秒）。'
           '動画なしで送信を続けます', flush=True)
@@ -346,6 +404,7 @@ def _submit_locked(script, target, prompt, timeout, video, upload_timeout=3600):
             pg.wait_for_timeout(8000)
             pg.bring_to_front()
             if video:
+                _require_login(_login_state(pg))
                 _attach_video(pg, video)
                 _wait_attached(pg, video, upload_timeout)
             _enter_prompt(pg, cfg['composer'], prompt, cfg['send'], upload_timeout)
