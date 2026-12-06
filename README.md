@@ -8,7 +8,7 @@
 | `ytkit.loudness` | `measure_ebur128` / `measure_loudnorm` / `loudnorm_filter` | 同上 |
 | `ytkit.qa` | `black_spans` | rekishikaisetu |
 | `ytkit.voicevox` | `speaker_id` / `apply_pron` / `synth` | 同上 |
-| `ytkit.freevideo` | ComfyUI(FreeVideo)の HTTP API・完了ポーリング | rakuten-shorts-affiliate、rekishikaisetu-honnoji、rekishikaisetu-detour-lab |
+| `ytkit.freevideo` | ComfyUI(FreeVideo)の HTTP API・完了ポーリング | rakuten-shorts-affiliate、rekishikaisetu-honnoji、rekishikaisetu-detour-lab、yorimichi-lab-videos |
 | `ytkit.project` | `project_root`(環境変数 `YT_PROJECT_ROOT` 優先)・`load_config`(`channel.toml`)・`require`(足りないキーを名指しして止める) | rekishikaisetu(`make_short.py`・`make_short2.py`) |
 | `ytkit.youtube` | 競合チャンネルの投稿間隔・タイトル傾向・タグを集計。`research`（API キー必須）/`feed`（公開 RSS・キー不要）/`discover` | 全プロジェクト共通の部品 |
 
@@ -23,7 +23,7 @@
 
 `wait_for_clip` は `status_str == 'success'` かつ mp4 が存在して 0 バイトでないことを確認してから返ります。`error` / サーバー停止 / タイムアウト / 出力不備は `ClipFailed` を投げ、`e.status` で理由を判定できます。複数ジョブをセッションをまたいで監視するときは `watch_jobs` の `log` に `print` を渡して進捗を残してください。
 
-入口は各プロジェクトの薄い shim です。`rakuten-shorts-affiliate/scripts/gen_freevideo.py`、`rekishikaisetu-detour-lab/background_generator.py`、`rekishikaisetu-honnoji/scripts/freevideo_batch.py` と `watch_freevideo.py` が共通 API を呼びます。
+入口は各プロジェクトの薄い shim です。`rakuten-shorts-affiliate/scripts/gen_freevideo.py`、`rekishikaisetu-detour-lab/background_generator.py`、`rekishikaisetu-honnoji/scripts/freevideo_batch.py` と `watch_freevideo.py`、`yorimichi-lab-videos/scripts/freevideo_batch.py` と `watch_freevideo.py` が共通 API を呼びます。
 
 ## YouTube リサーチ
 
