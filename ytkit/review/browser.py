@@ -334,6 +334,7 @@ def connect_cdp(p, cdp_url, tries=15, delay=2):
     raise last
 
 
+
 def _submit_locked(script, target, prompt, timeout, video, upload_timeout=3600):
     """target 固有のロック取得済みの送信本体。"""
     cfg = TARGETS[target]
