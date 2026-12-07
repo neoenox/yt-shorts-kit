@@ -805,16 +805,23 @@ def test_studio_open_panel_timeout_asks_manual(monkeypatch):
         def wait_for_timeout(self, ms):
             self.ticks += 1
 
-    clock = iter([0, 0, 61])
+    now = [0]
+
+    def fake_time():
+        now[0] += 1
+        return now[0]
+
     monkeypatch.setattr(studio, 'time', type('T', (), {
-        'time': staticmethod(lambda: next(clock)),
+        'time': staticmethod(fake_time),
     })())
+    page = Page()
     try:
-        studio._open_panel(Page())
+        studio._open_panel(page)
     except studio.ManualSubmissionRequired as e:
         assert '入力欄' in str(e)
     else:
         raise AssertionError('ManualSubmissionRequired が出ない')
+    assert page.ticks > 0
 
 
 def test_ask_prints_prompt_on_manual_required(monkeypatch, capsys):
@@ -828,3 +835,117 @@ def test_ask_prints_prompt_on_manual_required(monkeypatch, capsys):
     assert '手動用プロンプト' in out
     assert '貼り付けて送信してください' in out
     assert 'UC123' in out
+    assert 'Ask Studio への質問を自動化できませんでした' in out
+    assert '送信できませんでした' not in out
+
+
+def test_studio_ask_propagates_technical_errors(monkeypatch, capsys):
+    """CDP 接続失敗などの技術エラーは手動フォールバックに変換しない。"""
+    from ytkit.review import studio
+
+    failure = TimeoutError('CDP 接続失敗')
+
+    def boom(q, cid, t):
+        raise failure
+
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+    monkeypatch.setattr(studio, '_ask_locked', boom)
+    try:
+        studio.ask('質問文')
+    except TimeoutError as e:
+        assert e is failure
+    else:
+        raise AssertionError('TimeoutError が伝播しない')
+    out = capsys.readouterr().out
+    assert '質問文' not in out
+    assert '貼り付けて送信してください' not in out
+
+
+def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
+    """送信不可・返答なしの分岐をブラウザなしで覆う。"""
+    import playwright.sync_api
+    from ytkit.review import browser, studio
+
+    def run(disabled, answer):
+        calls = []
+
+        class FakeNode:
+            def __init__(self, selector):
+                self.selector = selector
+
+            def fill(self, text):
+                calls.append(('fill', self.selector, text))
+
+            def get_attribute(self, name):
+                return disabled if name == 'disabled' else None
+
+            def click(self):
+                calls.append(('click', self.selector))
+
+        class FakePage:
+            def __init__(self):
+                self.url = 'https://studio.youtube.com/channel/UC123/videos'
+                self.closed = False
+
+            def locator(self, selector):
+                return type('Loc', (), {'first': FakeNode(selector)})()
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        page = FakePage()
+        context = type('Ctx', (), {'pages': [page]})()
+        browser_obj = type('B', (), {'contexts': [context]})()
+
+        class FakePlaywright:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        monkeypatch.setattr(playwright.sync_api, 'sync_playwright', FakePlaywright)
+        monkeypatch.setattr(browser, 'connect_cdp', lambda p, cdp: browser_obj)
+        monkeypatch.setattr(studio, '_open_chrome', lambda: None)
+        monkeypatch.setattr(studio, '_switch_account',
+                            lambda pg, cid: calls.append('switch'))
+        monkeypatch.setattr(studio, '_open_panel',
+                            lambda pg: calls.append('open'))
+        monkeypatch.setattr(studio, '_wait_answer', lambda pg, asked, t: answer)
+        return page, calls
+
+    # 送信ボタンが無効なまま → 手動依頼（送信ボタンは押さない）。
+    page, calls = run('', '回答')
+    try:
+        studio._ask_locked('テスト質問', 'UC123', 30)
+    except studio.ManualSubmissionRequired as e:
+        assert '送信ボタン' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert not page.closed
+    assert ('click', studio.SEND) not in calls
+
+    # 送信は成功したが返答が空 → 再送信を促さない文言で手動依頼。
+    page, calls = run(None, '')
+    try:
+        studio._ask_locked('テスト質問', 'UC123', 30)
+    except studio.ManualSubmissionRequired as e:
+        assert '返答' in str(e)
+        assert '再送信しないでください' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert ('click', studio.SEND) in calls
+
+    # ask を通すとフォールバックのプロンプトが stdout に出る。
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+    run(None, '')
+    capsys.readouterr()
+    assert studio.ask('返答待ちプロンプト') == ''
+    out = capsys.readouterr().out
+    assert '返答待ちプロンプト' in out
+    assert '貼り付けて送信してください' in out
+    assert 'Ask Studio への質問を自動化できませんでした' in out
+    assert '送信済みの場合は Studio の画面で返答を確認し、再送信しないでください' in out

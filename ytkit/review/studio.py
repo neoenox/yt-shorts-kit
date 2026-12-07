@@ -161,7 +161,7 @@ def ask(question, channel_id=None, timeout=180, dry_run=False):
 
 def _manual_message(question, reason, channel_id):
     return '\n'.join([
-        f'Ask Studio にプロンプトを送信できませんでした（{reason}）。',
+        f'Ask Studio への質問を自動化できませんでした（{reason}）。',
         f'次のプロンプトを {channel_id} の Ask Studio に貼り付けて送信してください。',
         '--- プロンプトここから ---',
         question,
@@ -203,7 +203,8 @@ def _ask_locked(question, channel_id, timeout):
             send.click()
             answer = _wait_answer(pg, question, timeout)
             if not answer:
-                raise ManualSubmissionRequired('返答を取得できませんでした')
+                raise ManualSubmissionRequired(
+                    '返答を取得できませんでした。送信済みの場合は Studio の画面で返答を確認し、再送信しないでください')
             return answer
         finally:
             if created:
