@@ -776,15 +776,19 @@ def test_submit_locked_waits_for_upload_before_prompt(tmp_path, monkeypatch):
 
 
 def test_studio_open_panel_timeout_asks_manual(monkeypatch):
+    """ラベルはあるが入力欄が出ない場合は待機の末に手動依頼する。"""
     from ytkit.review import studio
 
     class Locator:
         def count(self):
-            return 0
+            return 1
 
         @property
         def first(self):
             return self
+
+        def is_visible(self):
+            return True
 
         def click(self):
             pass
@@ -794,7 +798,17 @@ def test_studio_open_panel_timeout_asks_manual(monkeypatch):
             self.ticks = 0
 
         def locator(self, selector):
-            return Locator()
+            class MissingComposer:
+                def count(self):
+                    return 0
+
+                @property
+                def first(self):
+                    return type('N', (), {
+                        'is_visible': lambda self: False,
+                    })()
+
+            return MissingComposer()
 
         def get_by_text(self, text, exact=False):
             return Locator()
@@ -822,6 +836,69 @@ def test_studio_open_panel_timeout_asks_manual(monkeypatch):
     else:
         raise AssertionError('ManualSubmissionRequired が出ない')
     assert page.ticks > 0
+
+
+def test_studio_open_panel_missing_label_asks_manual_without_click(monkeypatch, capsys):
+    """Ask Studio ラベルが無いときはクリックせず即座に手動依頼へフォールバックする。"""
+    import playwright.sync_api
+    from ytkit.review import studio
+
+    clicks = []
+
+    def refuse_click(*args, **kwargs):
+        clicks.append(args)
+        raise playwright.sync_api.TimeoutError('Timeout 30000ms exceeded')
+
+    class Node:
+        def __init__(self, count):
+            self._count = count
+            self.first = self
+
+        def count(self):
+            return self._count
+
+        def is_visible(self):
+            return False
+
+        def click(self):
+            refuse_click()
+
+    class Page:
+        def locator(self, selector):
+            assert selector == studio.COMPOSER
+            return Node(0)
+
+        def get_by_text(self, text, exact=False):
+            assert text == studio.ASK_LABEL and exact is True
+            return Node(0)
+
+        def bring_to_front(self):
+            pass
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    page = Page()
+    try:
+        studio._open_panel(page)
+    except studio.ManualSubmissionRequired as e:
+        assert '入力欄' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert clicks == []  # 存在しないラベルをクリックして 30 秒待たない
+
+    # ask を通すとプロンプト全文が出る（traceback で終わらない）。
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+    monkeypatch.setattr(studio, '_ask_locked',
+                        lambda q, cid, t: studio._open_panel(page))
+    assert studio.ask('ラベル欠落プロンプト') == ''
+    out = capsys.readouterr().out
+    assert 'ラベル欠落プロンプト' in out
+    assert ('Ask Studio への質問を自動化できませんでした'
+            '（Ask Studio の入力欄が出ませんでした）。') in out
+    assert '--- プロンプトここから ---' in out
+    assert 'UC123' in out
+    assert '貼り付けて送信してください' in out
 
 
 def test_ask_prints_prompt_on_manual_required(monkeypatch, capsys):

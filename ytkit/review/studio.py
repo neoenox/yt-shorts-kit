@@ -107,7 +107,9 @@ def _open_panel(pg):
     if header.count() and header.first.is_visible():
         header.first.click()
     else:
-        pg.get_by_text(ASK_LABEL, exact=True).first.click()
+        # ラベルが無いのにクリックすると Playwright がタイムアウトし、
+        # 手動フォールバックまで届かないため、ここで直接委譲する。
+        raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
     end = time.time() + 60
     while time.time() < end:
         if composer.count() and composer.first.is_visible():
