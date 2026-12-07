@@ -962,3 +962,25 @@ def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
     assert '次のプロンプトを UC123 の Ask Studio に貼り付けて送信してください。' not in out
     assert ('送信は完了している可能性があります。まず UC123 の Ask Studio 画面で'
             '返答を確認し、未送信の場合のみ次のプロンプトを貼り付けて送信してください。') in out
+
+
+def test_studio_cli_passes_channel_id(tmp_path, monkeypatch):
+    from ytkit.review import __main__ as cli
+    from ytkit.review import studio
+    seen = {}
+    monkeypatch.setattr(studio, 'ask',
+                        lambda q, **kw: seen.update(kw) or '返答本文')
+    rc = cli.main(['studio', '質問文', '--channel-id', 'UC777',
+                   '--slug', 'x', '--out-dir', str(tmp_path)])
+    assert rc == 0
+    assert seen['channel_id'] == 'UC777'
+    assert (tmp_path / 'ask_studio_x.md').read_text(encoding='utf8') == '返答本文'
+
+
+def test_studio_cli_empty_answer_writes_no_file(tmp_path, monkeypatch):
+    from ytkit.review import __main__ as cli
+    from ytkit.review import studio
+    monkeypatch.setattr(studio, 'ask', lambda q, **kw: '')
+    rc = cli.main(['studio', '質問文', '--slug', 'x', '--out-dir', str(tmp_path)])
+    assert rc == 1
+    assert not (tmp_path / 'ask_studio_x.md').exists()

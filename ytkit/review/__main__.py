@@ -43,6 +43,7 @@ def _parser():
     st = sub.add_parser('studio', help='YouTube Studio の Ask Studio に質問する')
     st.add_argument('question', nargs='?', default=None)
     st.add_argument('--question-file', help='質問文のファイル')
+    st.add_argument('--channel-id', help='対象チャンネルID（既定 STUDIO_CHANNEL_ID）')
     st.add_argument('--slug', default='studio')
     st.add_argument('--out-dir', default='out')
     st.add_argument('--timeout', type=int, default=180)
@@ -87,10 +88,13 @@ def main(argv=None):
         question = Path(a.question_file).read_text(encoding='utf8') if a.question_file else a.question
         if not question:
             raise SystemExit('質問文か --question-file を指定してください')
-        answer = ask_studio(question, timeout=a.timeout, dry_run=a.dry_run)
+        answer = ask_studio(question, channel_id=a.channel_id,
+                            timeout=a.timeout, dry_run=a.dry_run)
         if a.dry_run:
             print(answer)
             return 0
+        if not answer:
+            return 1  # 手動送信の依頼は ask 側が stdout に出している
         out_dir = Path(a.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / f'ask_studio_{a.slug}.md'
