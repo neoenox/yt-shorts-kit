@@ -96,25 +96,36 @@ def _body(pg):
     return target
 
 
+def _visible(locator):
+    """先頭だけでなく全一致を走査し、可視な最初の要素を返す。"""
+    for i in range(locator.count()):
+        item = locator.nth(i)
+        try:
+            if item.is_visible():
+                return item
+        except Exception:
+            continue
+    return None
+
+
 def _open_panel(pg):
     """Ask Studio パネルを開き、入力欄が出るまで待つ。"""
     pg.bring_to_front()
-    pg.wait_for_timeout(3000)
-    composer = pg.locator(COMPOSER)
-    if composer.count() and composer.first.is_visible():
-        return
-    header = pg.get_by_text(ASK_LABEL, exact=True)
-    if header.count() and header.first.is_visible():
-        header.first.click()
-    else:
-        # ラベルが無いのにクリックすると Playwright がタイムアウトし、
-        # 手動フォールバックまで届かないため、ここで直接委譲する。
-        raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
+    clicked = False
     end = time.time() + 60
     while time.time() < end:
-        if composer.count() and composer.first.is_visible():
-            pg.wait_for_timeout(2000)
+        composer = pg.locator(COMPOSER)
+        if _visible(composer) is not None:
             return
+        if not clicked:
+            # 実ページでは button "Ask Studio" が本来の開閉ボタン。
+            # 同文本の非表示要素（事前描画された見出しなど）を誤クリックしない。
+            target = _visible(pg.get_by_role('button', name=ASK_LABEL))
+            if target is None:
+                target = _visible(pg.get_by_text(ASK_LABEL, exact=True))
+            if target is not None:
+                target.click()
+                clicked = True
         pg.wait_for_timeout(1000)
     raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
 
