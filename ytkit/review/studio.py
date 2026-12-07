@@ -124,7 +124,12 @@ def _open_panel(pg):
             if target is None:
                 target = _visible(pg.get_by_text(ASK_LABEL, exact=True))
             if target is not None:
-                target.click()
+                try:
+                    target.click()
+                except Exception:
+                    # 可視でも他要素に隠れてクリックできない場合は待たず手動へ。
+                    raise ManualSubmissionRequired(
+                        'Ask Studio の入力欄が出ませんでした')
                 clicked = True
         pg.wait_for_timeout(1000)
     raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
@@ -213,7 +218,9 @@ def _ask_locked(question, channel_id, timeout):
         try:
             _switch_account(pg, channel_id)
             _open_panel(pg)
-            composer = pg.locator(COMPOSER).first
+            composer = _visible(pg.locator(COMPOSER))
+            if composer is None:
+                raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
             composer.fill(question)
             pg.wait_for_timeout(1000)
             send = pg.locator(SEND).first

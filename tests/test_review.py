@@ -216,6 +216,9 @@ def test_studio_ask_locked_selects_target_tab(monkeypatch):
             def __init__(self, selector):
                 self.selector = selector
 
+            def is_visible(self):
+                return True
+
             def fill(self, text):
                 calls.append(('fill', self.selector, text))
 
@@ -225,13 +228,28 @@ def test_studio_ask_locked_selects_target_tab(monkeypatch):
             def click(self):
                 calls.append(('click', self.selector))
 
+        class FakeLocator:
+            def __init__(self, selector):
+                self.selector = selector
+
+            def count(self):
+                return 1
+
+            def nth(self, i):
+                assert i == 0
+                return FakeNode(self.selector)
+
+            @property
+            def first(self):
+                return FakeNode(self.selector)
+
         class FakePage:
             def __init__(self, url):
                 self.url = url
                 self.closed = False
 
             def locator(self, selector):
-                return type('Loc', (), {'first': FakeNode(selector)})()
+                return FakeLocator(selector)
 
             def wait_for_timeout(self, ms):
                 pass
@@ -308,6 +326,91 @@ def test_studio_ask_locked_selects_target_tab(monkeypatch):
     assert all(not p.closed for p in pages if p is not new_page)
     assert ('fill', studio.COMPOSER, 'テスト質問') in calls
     assert ('click', studio.SEND) in calls
+
+
+def test_studio_ask_locked_fills_visible_composer_not_first(monkeypatch):
+    """先頭の入力欄が非表示でも可視のほうへ入力し、TimeoutError を漏らさない。"""
+    import playwright.sync_api
+    from ytkit.review import browser, studio
+
+    _studio_fake_clock(monkeypatch)
+    calls = []
+
+    class ComposerNode:
+        def __init__(self, name, visible):
+            self.name = name
+            self._visible = visible
+
+        def is_visible(self):
+            return self._visible
+
+        def fill(self, text):
+            if not self._visible:
+                # 旧コードの .first.fill() 相当: 非表示要素では Playwright が待たされる。
+                raise playwright.sync_api.TimeoutError('element is not visible')
+            calls.append(('fill', self.name, text))
+
+    class ComposerLocator:
+        def __init__(self, nodes):
+            self._nodes = nodes
+
+        def count(self):
+            return len(self._nodes)
+
+        def nth(self, i):
+            return self._nodes[i]
+
+        @property
+        def first(self):
+            return self._nodes[0]
+
+    hidden = ComposerNode('hidden', False)
+    visible = ComposerNode('visible', True)
+
+    class SendNode:
+        def get_attribute(self, name):
+            assert name == 'disabled'
+            return None
+
+        def click(self):
+            calls.append(('click', 'send'))
+
+    class FakePage:
+        def __init__(self):
+            self.url = 'https://studio.youtube.com/channel/UC123/videos'
+            self.closed = False
+
+        def locator(self, selector):
+            if selector == studio.COMPOSER:
+                return ComposerLocator([hidden, visible])
+            assert selector == studio.SEND
+            return type('Loc', (), {'first': SendNode()})()
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    page = FakePage()
+    context = type('Ctx', (), {'pages': [page]})()
+    browser_obj = type('B', (), {'contexts': [context]})()
+
+    class FakePlaywright:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(playwright.sync_api, 'sync_playwright', FakePlaywright)
+    monkeypatch.setattr(browser, 'connect_cdp', lambda p, cdp: browser_obj)
+    monkeypatch.setattr(studio, '_open_chrome', lambda: None)
+    monkeypatch.setattr(studio, '_switch_account', lambda pg, cid: None)
+    monkeypatch.setattr(studio, '_open_panel', lambda pg: None)
+    monkeypatch.setattr(studio, '_wait_answer', lambda pg, asked, timeout: '回答')
+    assert studio._ask_locked('可視プロンプト', 'UC123', 30) == '回答'
+    assert calls == [('fill', 'visible', '可視プロンプト'), ('click', 'send')]
 
 
 def test_studio_cli_dry_run(tmp_path, capsys):
@@ -1045,6 +1148,100 @@ def test_studio_open_panel_missing_label_asks_manual_without_click(monkeypatch, 
     assert '貼り付けて送信してください' in out
 
 
+def test_studio_click_timeout_falls_back_to_full_prompt(monkeypatch, capsys):
+    """可視ボタンの click が失敗しても traceback ではなく手動用プロンプトを出す。"""
+    import playwright.sync_api
+    from ytkit.review import browser, studio
+
+    _studio_fake_clock(monkeypatch)
+    clicks = []
+
+    class LabelLocator:
+        def count(self):
+            return 1
+
+        def nth(self, i):
+            assert i == 0
+            return self
+
+        def is_visible(self):
+            return True
+
+        def click(self):
+            clicks.append('click')
+            raise playwright.sync_api.TimeoutError('Timeout 30000ms exceeded')
+
+    class EmptyLocator:
+        def count(self):
+            return 0
+
+        def nth(self, i):
+            raise AssertionError('要素が無いのに nth が呼ばれた')
+
+    class FakePage:
+        def __init__(self):
+            self.url = 'https://studio.youtube.com/channel/UC123/videos'
+            self.closed = False
+
+        def bring_to_front(self):
+            pass
+
+        def locator(self, selector):
+            assert selector == studio.COMPOSER
+            return EmptyLocator()
+
+        def get_by_role(self, role, name=None):
+            assert (role, name) == ('button', studio.ASK_LABEL)
+            return LabelLocator()
+
+        def get_by_text(self, text, exact=False):
+            raise AssertionError('ボタンが見つかったので get_by_text は不要')
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    page = FakePage()
+    context = type('Ctx', (), {'pages': [page]})()
+    browser_obj = type('B', (), {'contexts': [context]})()
+
+    class FakePlaywright:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(playwright.sync_api, 'sync_playwright', FakePlaywright)
+    monkeypatch.setattr(browser, 'connect_cdp', lambda p, cdp: browser_obj)
+    monkeypatch.setattr(studio, '_open_chrome', lambda: None)
+    monkeypatch.setattr(studio, '_switch_account', lambda pg, cid: None)
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+
+    assert studio.ask('クリック失敗プロンプト') == ''
+    out = capsys.readouterr().out
+    assert clicks == ['click']
+    assert ('Ask Studio への質問を自動化できませんでした'
+            '（Ask Studio の入力欄が出ませんでした）。') in out
+    assert '--- プロンプトここから ---\nクリック失敗プロンプト\n--- プロンプトここまで ---' in out
+    assert 'Traceback' not in out
+
+    # click 以外の技術エラーは手動フォールバックに変換しない。
+    def boom():
+        raise playwright.sync_api.TimeoutError('bring_to_front failed')
+
+    page.bring_to_front = boom
+    try:
+        studio.ask('技術エラー用プロンプト')
+    except playwright.sync_api.TimeoutError:
+        pass
+    else:
+        raise AssertionError('TimeoutError が伝播しない')
+    assert '技術エラー用プロンプト' not in capsys.readouterr().out
+
+
 def test_ask_prints_prompt_on_manual_required(monkeypatch, capsys):
     from ytkit.review import studio
     monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
@@ -1105,6 +1302,9 @@ def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
             def __init__(self, selector):
                 self.selector = selector
 
+            def is_visible(self):
+                return True
+
             def fill(self, text):
                 calls.append(('fill', self.selector, text))
 
@@ -1114,13 +1314,28 @@ def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
             def click(self):
                 calls.append(('click', self.selector))
 
+        class FakeLocator:
+            def __init__(self, selector):
+                self.selector = selector
+
+            def count(self):
+                return 1
+
+            def nth(self, i):
+                assert i == 0
+                return FakeNode(self.selector)
+
+            @property
+            def first(self):
+                return FakeNode(self.selector)
+
         class FakePage:
             def __init__(self):
                 self.url = 'https://studio.youtube.com/channel/UC123/videos'
                 self.closed = False
 
             def locator(self, selector):
-                return type('Loc', (), {'first': FakeNode(selector)})()
+                return FakeLocator(selector)
 
             def wait_for_timeout(self, ms):
                 pass
