@@ -27,6 +27,10 @@ def _channel_url(channel_id):
 class ManualSubmissionRequired(RuntimeError):
     """Ask Studio への送信をユーザーに委譲する合図。"""
 
+    def __init__(self, message, sent=False):
+        super().__init__(message)
+        self.sent = sent
+
 
 def _switch_account(pg, channel_id):
     """対象チャンネルの Studio 画面へ移動し、URL で切り替えを確認する。"""
@@ -155,14 +159,21 @@ def ask(question, channel_id=None, timeout=180, dry_run=False):
         try:
             return _ask_locked(question, cid, timeout)
         except ManualSubmissionRequired as e:
-            print(_manual_message(question, str(e), cid))
+            print(_manual_message(question, str(e), cid,
+                                  sent=getattr(e, 'sent', False)))
             return ''
 
 
-def _manual_message(question, reason, channel_id):
+def _manual_message(question, reason, channel_id, sent=False):
+    if sent:
+        second = (f'送信は完了している可能性があります。まず {channel_id} の '
+                  'Ask Studio 画面で返答を確認し、未送信の場合のみ次のプロンプトを'
+                  '貼り付けて送信してください。')
+    else:
+        second = f'次のプロンプトを {channel_id} の Ask Studio に貼り付けて送信してください。'
     return '\n'.join([
         f'Ask Studio への質問を自動化できませんでした（{reason}）。',
-        f'次のプロンプトを {channel_id} の Ask Studio に貼り付けて送信してください。',
+        second,
         '--- プロンプトここから ---',
         question,
         '--- プロンプトここまで ---',
@@ -203,8 +214,7 @@ def _ask_locked(question, channel_id, timeout):
             send.click()
             answer = _wait_answer(pg, question, timeout)
             if not answer:
-                raise ManualSubmissionRequired(
-                    '返答を取得できませんでした。送信済みの場合は Studio の画面で返答を確認し、再送信しないでください')
+                raise ManualSubmissionRequired('返答を取得できませんでした', sent=True)
             return answer
         finally:
             if created:

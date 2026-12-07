@@ -837,6 +837,7 @@ def test_ask_prints_prompt_on_manual_required(monkeypatch, capsys):
     assert 'UC123' in out
     assert 'Ask Studio への質問を自動化できませんでした' in out
     assert '送信できませんでした' not in out
+    assert '送信は完了している可能性があります。' not in out
 
 
 def test_studio_ask_propagates_technical_errors(monkeypatch, capsys):
@@ -865,6 +866,16 @@ def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
     """送信不可・返答なしの分岐をブラウザなしで覆う。"""
     import playwright.sync_api
     from ytkit.review import browser, studio
+
+    now = [0]
+
+    def fake_time():
+        now[0] += 1
+        return now[0]
+
+    monkeypatch.setattr(studio, 'time', type('T', (), {
+        'time': staticmethod(fake_time),
+    })())
 
     def run(disabled, answer):
         calls = []
@@ -923,6 +934,7 @@ def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
         studio._ask_locked('テスト質問', 'UC123', 30)
     except studio.ManualSubmissionRequired as e:
         assert '送信ボタン' in str(e)
+        assert e.sent is False
     else:
         raise AssertionError('ManualSubmissionRequired が出ない')
     assert not page.closed
@@ -933,8 +945,8 @@ def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
     try:
         studio._ask_locked('テスト質問', 'UC123', 30)
     except studio.ManualSubmissionRequired as e:
-        assert '返答' in str(e)
-        assert '再送信しないでください' in str(e)
+        assert str(e) == '返答を取得できませんでした'
+        assert e.sent is True
     else:
         raise AssertionError('ManualSubmissionRequired が出ない')
     assert ('click', studio.SEND) in calls
@@ -946,6 +958,7 @@ def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
     assert studio.ask('返答待ちプロンプト') == ''
     out = capsys.readouterr().out
     assert '返答待ちプロンプト' in out
-    assert '貼り付けて送信してください' in out
-    assert 'Ask Studio への質問を自動化できませんでした' in out
-    assert '送信済みの場合は Studio の画面で返答を確認し、再送信しないでください' in out
+    assert 'Ask Studio への質問を自動化できませんでした（返答を取得できませんでした）。' in out
+    assert '次のプロンプトを UC123 の Ask Studio に貼り付けて送信してください。' not in out
+    assert ('送信は完了している可能性があります。まず UC123 の Ask Studio 画面で'
+            '返答を確認し、未送信の場合のみ次のプロンプトを貼り付けて送信してください。') in out
