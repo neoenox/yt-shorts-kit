@@ -24,6 +24,19 @@ def _channel_url(channel_id):
     return f'{STUDIO_URL}channel/{channel_id}/analytics/hub_overview'
 
 
+class ManualSubmissionRequired(RuntimeError):
+    """Ask Studio への送信をユーザーに委譲する合図。"""
+
+
+def _switch_account(pg, channel_id):
+    """対象チャンネルの Studio 画面へ移動し、URL で切り替えを確認する。"""
+    pg.goto(_channel_url(channel_id), wait_until='domcontentloaded')
+    pg.wait_for_timeout(12000)
+    if channel_id not in pg.url:
+        raise ManualSubmissionRequired(
+            f'対象チャンネル（{channel_id}）に切り替わりませんでした')
+
+
 _port_cache = None
 
 
@@ -152,14 +165,15 @@ def _ask_locked(question, channel_id, timeout):
         browser = connect_cdp(p, _cdp())
         studio_pages = [page for page in browser.contexts[0].pages
                         if 'studio.youtube.com' in page.url]
-        pg = studio_pages[-1] if studio_pages else None
+        pg = next((page for page in studio_pages if channel_id in page.url), None)
         created = False
         if pg is None:
+            pg = studio_pages[-1] if studio_pages else None
+        if pg is None:
             pg = browser.contexts[0].new_page()
-            pg.goto(STUDIO_URL, wait_until='domcontentloaded')
-            pg.wait_for_timeout(12000)
             created = True
         try:
+            _switch_account(pg, channel_id)
             _open_panel(pg)
             composer = pg.locator(COMPOSER).first
             composer.fill(question)

@@ -175,6 +175,35 @@ def test_studio_channel_url():
         'https://studio.youtube.com/channel/UC123/analytics/hub_overview')
 
 
+def test_studio_switches_channel(monkeypatch):
+    from ytkit.review import studio
+
+    class Page:
+        def __init__(self, url_after):
+            self.url = 'https://studio.youtube.com/'
+            self.url_after = url_after
+            self.visited = []
+
+        def goto(self, url, wait_until=None):
+            self.visited.append((url, wait_until))
+            self.url = self.url_after
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    pg = Page('https://studio.youtube.com/channel/UC123/analytics/hub_overview')
+    studio._switch_account(pg, 'UC123')
+    assert pg.visited[0][0] == studio._channel_url('UC123')
+
+    wrong = Page('https://studio.youtube.com/channel/UC999/analytics/hub_overview')
+    try:
+        studio._switch_account(wrong, 'UC123')
+    except studio.ManualSubmissionRequired as e:
+        assert 'チャンネル' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+
+
 def test_studio_cli_dry_run(tmp_path, capsys):
     from ytkit.review import __main__ as cli
     q = tmp_path / 'q.md'
