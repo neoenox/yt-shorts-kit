@@ -175,7 +175,7 @@ def test_studio_channel_url():
         'https://studio.youtube.com/channel/UC123/analytics/hub_overview')
 
 
-def test_studio_switches_channel(monkeypatch):
+def test_studio_switches_channel():
     from ytkit.review import studio
 
     class Page:
@@ -193,7 +193,7 @@ def test_studio_switches_channel(monkeypatch):
 
     pg = Page('https://studio.youtube.com/channel/UC123/analytics/hub_overview')
     studio._switch_account(pg, 'UC123')
-    assert pg.visited[0][0] == studio._channel_url('UC123')
+    assert pg.visited[0] == (studio._channel_url('UC123'), 'domcontentloaded')
 
     wrong = Page('https://studio.youtube.com/channel/UC999/analytics/hub_overview')
     try:
@@ -202,6 +202,112 @@ def test_studio_switches_channel(monkeypatch):
         assert 'チャンネル' in str(e)
     else:
         raise AssertionError('ManualSubmissionRequired が出ない')
+
+
+def test_studio_ask_locked_selects_target_tab(monkeypatch):
+    """Ask Studio のタブ選択をブラウザなしで固定する。"""
+    import playwright.sync_api
+    from ytkit.review import browser, studio
+
+    def run(urls):
+        calls = []
+
+        class FakeNode:
+            def __init__(self, selector):
+                self.selector = selector
+
+            def fill(self, text):
+                calls.append(('fill', self.selector, text))
+
+            def get_attribute(self, name):
+                return None
+
+            def click(self):
+                calls.append(('click', self.selector))
+
+        class FakePage:
+            def __init__(self, url):
+                self.url = url
+                self.closed = False
+
+            def locator(self, selector):
+                return type('Loc', (), {'first': FakeNode(selector)})()
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        pages = [FakePage(url) for url in urls]
+
+        class FakeContext:
+            def __init__(self):
+                self.pages = pages
+                self.created = []
+
+            def new_page(self):
+                page = FakePage('about:blank')
+                self.pages.append(page)
+                self.created.append(page)
+                return page
+
+        context = FakeContext()
+        browser_obj = type('B', (), {'contexts': [context]})()
+
+        class FakePlaywright:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        switched = []
+        opened = []
+        sequence = []
+        monkeypatch.setattr(playwright.sync_api, 'sync_playwright', FakePlaywright)
+        monkeypatch.setattr(browser, 'connect_cdp', lambda p, cdp: browser_obj)
+        monkeypatch.setattr(studio, '_open_chrome', lambda: None)
+        monkeypatch.setattr(studio, '_switch_account',
+                            lambda pg, cid: (switched.append((pg, cid)), sequence.append('switch')))
+        monkeypatch.setattr(studio, '_open_panel',
+                            lambda pg: (opened.append(pg), sequence.append('open')))
+        monkeypatch.setattr(studio, '_wait_answer', lambda pg, asked, timeout: '回答')
+        assert studio._ask_locked('テスト質問', 'UC123', 30) == '回答'
+        return pages, context, switched, opened, sequence, calls
+
+    target = 'https://studio.youtube.com/channel/UC123/videos'
+    other = 'https://studio.youtube.com/channel/UC999/analytics/hub_overview'
+
+    # (a) 対象チャンネルIDを含むタブは、最後の Studio タブより優先される。
+    pages, context, switched, opened, sequence, calls = run(
+        [target, 'https://example.com/', other])
+    assert switched == [(pages[0], 'UC123')]
+    assert opened == [pages[0]]
+    assert context.created == []
+    assert sequence == ['switch', 'open']
+    assert all(not p.closed for p in pages)
+
+    # (b) 対象がなければ最後の Studio タブを使う。
+    pages, context, switched, opened, sequence, calls = run(
+        [other, 'https://example.com/', 'https://studio.youtube.com/'])
+    assert switched == [(pages[2], 'UC123')]
+    assert opened == [pages[2]]
+    assert context.created == []
+    assert all(not p.closed for p in pages)
+
+    # (c) Studio タブがなければ新規ページを作り、切り替えてからパネルを開く。
+    pages, context, switched, opened, sequence, calls = run(
+        ['https://example.com/', 'https://www.google.com/ai/'])
+    assert len(context.created) == 1
+    new_page = context.created[0]
+    assert switched == [(new_page, 'UC123')]
+    assert opened == [new_page]
+    assert sequence == ['switch', 'open']
+    assert new_page.closed
+    assert all(not p.closed for p in pages if p is not new_page)
+    assert ('fill', studio.COMPOSER, 'テスト質問') in calls
+    assert ('click', studio.SEND) in calls
 
 
 def test_studio_cli_dry_run(tmp_path, capsys):
