@@ -20,6 +20,10 @@ SEND = 'ytcp-icon-button[aria-label="送信"]'
 DISCARD = 'AI は不正確な情報を表示することがあります'
 
 
+def _channel_url(channel_id):
+    return f'{STUDIO_URL}channel/{channel_id}/analytics/hub_overview'
+
+
 _port_cache = None
 
 
@@ -125,17 +129,20 @@ def _wait_answer(pg, asked, timeout):
     return ''
 
 
-def ask(question, timeout=180, dry_run=False):
+def ask(question, channel_id=None, timeout=180, dry_run=False):
     """Ask Studio に質問して返答本文を返す。"""
     if not question or not question.strip():
         raise ValueError('質問が空です')
     if dry_run:
         return question
+    cid = channel_id or os.environ.get('STUDIO_CHANNEL_ID')
+    if not cid:
+        raise ValueError('--channel-id または STUDIO_CHANNEL_ID でチャンネルIDを指定してください')
     with cdp_lock.profile_lock(_profile_key()):
-        return _ask_locked(question, timeout)
+        return _ask_locked(question, cid, timeout)
 
 
-def _ask_locked(question, timeout):
+def _ask_locked(question, channel_id, timeout):
     """プロファイルロック取得済みの本体。"""
     _open_chrome()
     from playwright.sync_api import sync_playwright

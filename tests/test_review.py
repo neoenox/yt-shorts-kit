@@ -158,6 +158,23 @@ def test_studio_dry_run():
     assert ask_studio('テスト質問', dry_run=True) == 'テスト質問'
 
 
+def test_studio_requires_channel_id(monkeypatch):
+    from ytkit.review import studio
+    monkeypatch.delenv('STUDIO_CHANNEL_ID', raising=False)
+    try:
+        studio.ask('テスト質問')
+    except ValueError as e:
+        assert 'チャンネルID' in str(e)
+    else:
+        raise AssertionError('ValueError が出ない')
+
+
+def test_studio_channel_url():
+    from ytkit.review import studio
+    assert studio._channel_url('UC123') == (
+        'https://studio.youtube.com/channel/UC123/analytics/hub_overview')
+
+
 def test_studio_cli_dry_run(tmp_path, capsys):
     from ytkit.review import __main__ as cli
     q = tmp_path / 'q.md'
