@@ -201,16 +201,18 @@ python -m ytkit.review video out/short_x.mp4 --slug x --upload-timeout 7200 --ti
 
 ### Ask Studio に質問する
 
-YouTube Studio 右上の「Ask Studio」に質問し、返答を保存する。対象アカウントの Chrome プロファイルに CDP で接続する。
+YouTube Studio 右上の「Ask Studio」に質問し、返答を保存する。対象アカウントの Chrome プロファイルに CDP で接続する。質問の前に `studio.youtube.com/channel/<id>/analytics/hub_overview` へ開き直し、対象チャンネルに切り替わっていることを確認してから入力する。
 
 ```powershell
-python -m ytkit.review studio "今月の視聴回数が多い動画を教えて" --slug growth --out-dir out
-python -m ytkit.review studio --question-file question.md --slug growth
+python -m ytkit.review studio "今月の視聴回数が多い動画を教えて" --channel-id UC... --slug growth --out-dir out
+python -m ytkit.review studio --question-file question.md --channel-id UC... --slug growth
 ```
 
 各プロジェクトの入口は `scripts/ask_studio.py`（honnoji）、`scripts/ask_studio_common.py`（rakuten）、`ask_studio.py`（detour-lab）、`tools/ask_studio_common.py`（noteaffi）です。返答は `ask_studio_<slug>.md` に保存します。
 
-設定は `STUDIO_CDP_PORT`、`STUDIO_PROFILE`（既定 `C:\Users\neoen\.chrome-gemienox`）、`STUDIO_PROFILE_DIR`（既定 `Profile 3`）で渡します。ポート未指定なら空きポートを自動取得します。レビュー用の `REVIEW_*` とは別です。
+設定は `STUDIO_CHANNEL_ID`（対象チャンネルID。`--channel-id` と同じ。実実行ではどちらかが必須）、`STUDIO_CDP_PORT`、`STUDIO_PROFILE`（既定 `C:\Users\neoen\.chrome-gemienox`）、`STUDIO_PROFILE_DIR`（既定 `Profile 3`）で渡します。ポート未指定なら空きポートを自動取得します。レビュー用の `REVIEW_*` とは別です。`--dry-run` は依頼文を表示するだけなので、チャンネルIDは不要です。
+
+Ask Studio の入力欄が出ない、送信ボタンが有効にならない、ログイン・CAPTCHA・アカウント切り替えなど人の操作が必要、返答を取得できない、あるいは対象チャンネルに切り替わらないときは、自動送信を諦めてプロンプト全文を標準出力に表示し、対象チャンネルの Ask Studio に貼り付けて送信するよう依頼します（返答が取れない場合は送信済みかどうか先に画面で確認し、未送信のときだけ貼り付けてください）。このとき `ask_studio_<slug>.md` は作られず、CLI は終了コード 1 で終わります。
 
 ## 動画アップロード
 
