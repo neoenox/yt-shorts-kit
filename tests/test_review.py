@@ -158,6 +158,158 @@ def test_studio_dry_run():
     assert ask_studio('テスト質問', dry_run=True) == 'テスト質問'
 
 
+def test_studio_requires_channel_id(monkeypatch):
+    from ytkit.review import studio
+    monkeypatch.delenv('STUDIO_CHANNEL_ID', raising=False)
+    try:
+        studio.ask('テスト質問')
+    except ValueError as e:
+        assert 'チャンネルID' in str(e)
+    else:
+        raise AssertionError('ValueError が出ない')
+
+
+def test_studio_channel_url():
+    from ytkit.review import studio
+    assert studio._channel_url('UC123') == (
+        'https://studio.youtube.com/channel/UC123/analytics/hub_overview')
+
+
+def test_studio_switches_channel():
+    from ytkit.review import studio
+
+    class Page:
+        def __init__(self, url_after):
+            self.url = 'https://studio.youtube.com/'
+            self.url_after = url_after
+            self.visited = []
+
+        def goto(self, url, wait_until=None):
+            self.visited.append((url, wait_until))
+            self.url = self.url_after
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    pg = Page('https://studio.youtube.com/channel/UC123/analytics/hub_overview')
+    studio._switch_account(pg, 'UC123')
+    assert pg.visited[0] == (studio._channel_url('UC123'), 'domcontentloaded')
+
+    wrong = Page('https://studio.youtube.com/channel/UC999/analytics/hub_overview')
+    try:
+        studio._switch_account(wrong, 'UC123')
+    except studio.ManualSubmissionRequired as e:
+        assert 'チャンネル' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+
+
+def test_studio_ask_locked_selects_target_tab(monkeypatch):
+    """Ask Studio のタブ選択をブラウザなしで固定する。"""
+    import playwright.sync_api
+    from ytkit.review import browser, studio
+
+    def run(urls):
+        calls = []
+
+        class FakeNode:
+            def __init__(self, selector):
+                self.selector = selector
+
+            def fill(self, text):
+                calls.append(('fill', self.selector, text))
+
+            def get_attribute(self, name):
+                return None
+
+            def click(self):
+                calls.append(('click', self.selector))
+
+        class FakePage:
+            def __init__(self, url):
+                self.url = url
+                self.closed = False
+
+            def locator(self, selector):
+                return type('Loc', (), {'first': FakeNode(selector)})()
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        pages = [FakePage(url) for url in urls]
+
+        class FakeContext:
+            def __init__(self):
+                self.pages = pages
+                self.created = []
+
+            def new_page(self):
+                page = FakePage('about:blank')
+                self.pages.append(page)
+                self.created.append(page)
+                return page
+
+        context = FakeContext()
+        browser_obj = type('B', (), {'contexts': [context]})()
+
+        class FakePlaywright:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        switched = []
+        opened = []
+        sequence = []
+        monkeypatch.setattr(playwright.sync_api, 'sync_playwright', FakePlaywright)
+        monkeypatch.setattr(browser, 'connect_cdp', lambda p, cdp: browser_obj)
+        monkeypatch.setattr(studio, '_open_chrome', lambda: None)
+        monkeypatch.setattr(studio, '_switch_account',
+                            lambda pg, cid: (switched.append((pg, cid)), sequence.append('switch')))
+        monkeypatch.setattr(studio, '_open_panel',
+                            lambda pg: (opened.append(pg), sequence.append('open')))
+        monkeypatch.setattr(studio, '_wait_answer', lambda pg, asked, timeout: '回答')
+        assert studio._ask_locked('テスト質問', 'UC123', 30) == '回答'
+        return pages, context, switched, opened, sequence, calls
+
+    target = 'https://studio.youtube.com/channel/UC123/videos'
+    other = 'https://studio.youtube.com/channel/UC999/analytics/hub_overview'
+
+    # (a) 対象チャンネルIDを含むタブは、最後の Studio タブより優先される。
+    pages, context, switched, opened, sequence, calls = run(
+        [target, 'https://example.com/', other])
+    assert switched == [(pages[0], 'UC123')]
+    assert opened == [pages[0]]
+    assert context.created == []
+    assert sequence == ['switch', 'open']
+    assert all(not p.closed for p in pages)
+
+    # (b) 対象がなければ最後の Studio タブを使う。
+    pages, context, switched, opened, sequence, calls = run(
+        [other, 'https://example.com/', 'https://studio.youtube.com/'])
+    assert switched == [(pages[2], 'UC123')]
+    assert opened == [pages[2]]
+    assert context.created == []
+    assert all(not p.closed for p in pages)
+
+    # (c) Studio タブがなければ新規ページを作り、切り替えてからパネルを開く。
+    pages, context, switched, opened, sequence, calls = run(
+        ['https://example.com/', 'https://www.google.com/ai/'])
+    assert len(context.created) == 1
+    new_page = context.created[0]
+    assert switched == [(new_page, 'UC123')]
+    assert opened == [new_page]
+    assert sequence == ['switch', 'open']
+    assert new_page.closed
+    assert all(not p.closed for p in pages if p is not new_page)
+    assert ('fill', studio.COMPOSER, 'テスト質問') in calls
+    assert ('click', studio.SEND) in calls
+
+
 def test_studio_cli_dry_run(tmp_path, capsys):
     from ytkit.review import __main__ as cli
     q = tmp_path / 'q.md'
@@ -621,3 +773,291 @@ def test_submit_locked_waits_for_upload_before_prompt(tmp_path, monkeypatch):
     answer = browser._submit_locked({}, 'google', 'prompt', 600, str(video), 3600)
     assert answer == '回答'
     assert order == ['attach', 'set-files', 'wait-attach', 'enter', 'send']
+
+
+def test_studio_open_panel_timeout_asks_manual(monkeypatch):
+    """ラベルはあるが入力欄が出ない場合は待機の末に手動依頼する。"""
+    from ytkit.review import studio
+
+    class Locator:
+        def count(self):
+            return 1
+
+        @property
+        def first(self):
+            return self
+
+        def is_visible(self):
+            return True
+
+        def click(self):
+            pass
+
+    class Page:
+        def __init__(self):
+            self.ticks = 0
+
+        def locator(self, selector):
+            class MissingComposer:
+                def count(self):
+                    return 0
+
+                @property
+                def first(self):
+                    return type('N', (), {
+                        'is_visible': lambda self: False,
+                    })()
+
+            return MissingComposer()
+
+        def get_by_text(self, text, exact=False):
+            return Locator()
+
+        def bring_to_front(self):
+            pass
+
+        def wait_for_timeout(self, ms):
+            self.ticks += 1
+
+    now = [0]
+
+    def fake_time():
+        now[0] += 1
+        return now[0]
+
+    monkeypatch.setattr(studio, 'time', type('T', (), {
+        'time': staticmethod(fake_time),
+    })())
+    page = Page()
+    try:
+        studio._open_panel(page)
+    except studio.ManualSubmissionRequired as e:
+        assert '入力欄' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert page.ticks > 0
+
+
+def test_studio_open_panel_missing_label_asks_manual_without_click(monkeypatch, capsys):
+    """Ask Studio ラベルが無いときはクリックせず即座に手動依頼へフォールバックする。"""
+    import playwright.sync_api
+    from ytkit.review import studio
+
+    clicks = []
+
+    def refuse_click(*args, **kwargs):
+        clicks.append(args)
+        raise playwright.sync_api.TimeoutError('Timeout 30000ms exceeded')
+
+    class Node:
+        def __init__(self, count):
+            self._count = count
+            self.first = self
+
+        def count(self):
+            return self._count
+
+        def is_visible(self):
+            return False
+
+        def click(self):
+            refuse_click()
+
+    class Page:
+        def locator(self, selector):
+            assert selector == studio.COMPOSER
+            return Node(0)
+
+        def get_by_text(self, text, exact=False):
+            assert text == studio.ASK_LABEL and exact is True
+            return Node(0)
+
+        def bring_to_front(self):
+            pass
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    page = Page()
+    try:
+        studio._open_panel(page)
+    except studio.ManualSubmissionRequired as e:
+        assert '入力欄' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert clicks == []  # 存在しないラベルをクリックして 30 秒待たない
+
+    # ask を通すとプロンプト全文が出る（traceback で終わらない）。
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+    monkeypatch.setattr(studio, '_ask_locked',
+                        lambda q, cid, t: studio._open_panel(page))
+    assert studio.ask('ラベル欠落プロンプト') == ''
+    out = capsys.readouterr().out
+    assert 'ラベル欠落プロンプト' in out
+    assert ('Ask Studio への質問を自動化できませんでした'
+            '（Ask Studio の入力欄が出ませんでした）。') in out
+    assert '--- プロンプトここから ---' in out
+    assert 'UC123' in out
+    assert '貼り付けて送信してください' in out
+
+
+def test_ask_prints_prompt_on_manual_required(monkeypatch, capsys):
+    from ytkit.review import studio
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+    monkeypatch.setattr(studio, '_ask_locked',
+                        lambda q, cid, t: (_ for _ in ()).throw(
+                            studio.ManualSubmissionRequired('入力欄が出ない')))
+    assert studio.ask('手動用プロンプト') == ''
+    out = capsys.readouterr().out
+    assert '手動用プロンプト' in out
+    assert '貼り付けて送信してください' in out
+    assert 'UC123' in out
+    assert 'Ask Studio への質問を自動化できませんでした' in out
+    assert '送信できませんでした' not in out
+    assert '送信は完了している可能性があります。' not in out
+
+
+def test_studio_ask_propagates_technical_errors(monkeypatch, capsys):
+    """CDP 接続失敗などの技術エラーは手動フォールバックに変換しない。"""
+    from ytkit.review import studio
+
+    failure = TimeoutError('CDP 接続失敗')
+
+    def boom(q, cid, t):
+        raise failure
+
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+    monkeypatch.setattr(studio, '_ask_locked', boom)
+    try:
+        studio.ask('質問文')
+    except TimeoutError as e:
+        assert e is failure
+    else:
+        raise AssertionError('TimeoutError が伝播しない')
+    out = capsys.readouterr().out
+    assert '質問文' not in out
+    assert '貼り付けて送信してください' not in out
+
+
+def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
+    """送信不可・返答なしの分岐をブラウザなしで覆う。"""
+    import playwright.sync_api
+    from ytkit.review import browser, studio
+
+    now = [0]
+
+    def fake_time():
+        now[0] += 1
+        return now[0]
+
+    monkeypatch.setattr(studio, 'time', type('T', (), {
+        'time': staticmethod(fake_time),
+    })())
+
+    def run(disabled, answer):
+        calls = []
+
+        class FakeNode:
+            def __init__(self, selector):
+                self.selector = selector
+
+            def fill(self, text):
+                calls.append(('fill', self.selector, text))
+
+            def get_attribute(self, name):
+                return disabled if name == 'disabled' else None
+
+            def click(self):
+                calls.append(('click', self.selector))
+
+        class FakePage:
+            def __init__(self):
+                self.url = 'https://studio.youtube.com/channel/UC123/videos'
+                self.closed = False
+
+            def locator(self, selector):
+                return type('Loc', (), {'first': FakeNode(selector)})()
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        page = FakePage()
+        context = type('Ctx', (), {'pages': [page]})()
+        browser_obj = type('B', (), {'contexts': [context]})()
+
+        class FakePlaywright:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        monkeypatch.setattr(playwright.sync_api, 'sync_playwright', FakePlaywright)
+        monkeypatch.setattr(browser, 'connect_cdp', lambda p, cdp: browser_obj)
+        monkeypatch.setattr(studio, '_open_chrome', lambda: None)
+        monkeypatch.setattr(studio, '_switch_account',
+                            lambda pg, cid: calls.append('switch'))
+        monkeypatch.setattr(studio, '_open_panel',
+                            lambda pg: calls.append('open'))
+        monkeypatch.setattr(studio, '_wait_answer', lambda pg, asked, t: answer)
+        return page, calls
+
+    # 送信ボタンが無効なまま → 手動依頼（送信ボタンは押さない）。
+    page, calls = run('', '回答')
+    try:
+        studio._ask_locked('テスト質問', 'UC123', 30)
+    except studio.ManualSubmissionRequired as e:
+        assert '送信ボタン' in str(e)
+        assert e.sent is False
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert not page.closed
+    assert ('click', studio.SEND) not in calls
+
+    # 送信は成功したが返答が空 → 再送信を促さない文言で手動依頼。
+    page, calls = run(None, '')
+    try:
+        studio._ask_locked('テスト質問', 'UC123', 30)
+    except studio.ManualSubmissionRequired as e:
+        assert str(e) == '返答を取得できませんでした'
+        assert e.sent is True
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert ('click', studio.SEND) in calls
+
+    # ask を通すとフォールバックのプロンプトが stdout に出る。
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+    run(None, '')
+    capsys.readouterr()
+    assert studio.ask('返答待ちプロンプト') == ''
+    out = capsys.readouterr().out
+    assert '返答待ちプロンプト' in out
+    assert 'Ask Studio への質問を自動化できませんでした（返答を取得できませんでした）。' in out
+    assert '次のプロンプトを UC123 の Ask Studio に貼り付けて送信してください。' not in out
+    assert ('送信は完了している可能性があります。まず UC123 の Ask Studio 画面で'
+            '返答を確認し、未送信の場合のみ次のプロンプトを貼り付けて送信してください。') in out
+
+
+def test_studio_cli_passes_channel_id(tmp_path, monkeypatch):
+    from ytkit.review import __main__ as cli
+    from ytkit.review import studio
+    seen = {}
+    monkeypatch.setattr(studio, 'ask',
+                        lambda q, **kw: seen.update(kw) or '返答本文')
+    rc = cli.main(['studio', '質問文', '--channel-id', 'UC777',
+                   '--slug', 'x', '--out-dir', str(tmp_path)])
+    assert rc == 0
+    assert seen['channel_id'] == 'UC777'
+    assert (tmp_path / 'ask_studio_x.md').read_text(encoding='utf8') == '返答本文'
+
+
+def test_studio_cli_empty_answer_writes_no_file(tmp_path, monkeypatch):
+    from ytkit.review import __main__ as cli
+    from ytkit.review import studio
+    monkeypatch.setattr(studio, 'ask', lambda q, **kw: '')
+    rc = cli.main(['studio', '質問文', '--slug', 'x', '--out-dir', str(tmp_path)])
+    assert rc == 1
+    assert not (tmp_path / 'ask_studio_x.md').exists()

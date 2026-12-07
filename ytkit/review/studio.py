@@ -20,6 +20,27 @@ SEND = 'ytcp-icon-button[aria-label="送信"]'
 DISCARD = 'AI は不正確な情報を表示することがあります'
 
 
+def _channel_url(channel_id):
+    return f'{STUDIO_URL}channel/{channel_id}/analytics/hub_overview'
+
+
+class ManualSubmissionRequired(RuntimeError):
+    """Ask Studio への送信をユーザーに委譲する合図。"""
+
+    def __init__(self, message, sent=False):
+        super().__init__(message)
+        self.sent = sent
+
+
+def _switch_account(pg, channel_id):
+    """対象チャンネルの Studio 画面へ移動し、URL で切り替えを確認する。"""
+    pg.goto(_channel_url(channel_id), wait_until='domcontentloaded')
+    pg.wait_for_timeout(12000)
+    if channel_id not in pg.url:
+        raise ManualSubmissionRequired(
+            f'対象チャンネル（{channel_id}）に切り替わりませんでした')
+
+
 _port_cache = None
 
 
@@ -86,14 +107,16 @@ def _open_panel(pg):
     if header.count() and header.first.is_visible():
         header.first.click()
     else:
-        pg.get_by_text(ASK_LABEL, exact=True).first.click()
+        # ラベルが無いのにクリックすると Playwright がタイムアウトし、
+        # 手動フォールバックまで届かないため、ここで直接委譲する。
+        raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
     end = time.time() + 60
     while time.time() < end:
         if composer.count() and composer.first.is_visible():
             pg.wait_for_timeout(2000)
             return
         pg.wait_for_timeout(1000)
-    raise TimeoutError('Ask Studio の入力欄が出ない')
+    raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
 
 
 def _wait_answer(pg, asked, timeout):
@@ -125,17 +148,41 @@ def _wait_answer(pg, asked, timeout):
     return ''
 
 
-def ask(question, timeout=180, dry_run=False):
+def ask(question, channel_id=None, timeout=180, dry_run=False):
     """Ask Studio に質問して返答本文を返す。"""
     if not question or not question.strip():
         raise ValueError('質問が空です')
     if dry_run:
         return question
+    cid = channel_id or os.environ.get('STUDIO_CHANNEL_ID')
+    if not cid:
+        raise ValueError('--channel-id または STUDIO_CHANNEL_ID でチャンネルIDを指定してください')
     with cdp_lock.profile_lock(_profile_key()):
-        return _ask_locked(question, timeout)
+        try:
+            return _ask_locked(question, cid, timeout)
+        except ManualSubmissionRequired as e:
+            print(_manual_message(question, str(e), cid,
+                                  sent=getattr(e, 'sent', False)))
+            return ''
 
 
-def _ask_locked(question, timeout):
+def _manual_message(question, reason, channel_id, sent=False):
+    if sent:
+        second = (f'送信は完了している可能性があります。まず {channel_id} の '
+                  'Ask Studio 画面で返答を確認し、未送信の場合のみ次のプロンプトを'
+                  '貼り付けて送信してください。')
+    else:
+        second = f'次のプロンプトを {channel_id} の Ask Studio に貼り付けて送信してください。'
+    return '\n'.join([
+        f'Ask Studio への質問を自動化できませんでした（{reason}）。',
+        second,
+        '--- プロンプトここから ---',
+        question,
+        '--- プロンプトここまで ---',
+    ])
+
+
+def _ask_locked(question, channel_id, timeout):
     """プロファイルロック取得済みの本体。"""
     _open_chrome()
     from playwright.sync_api import sync_playwright
@@ -145,14 +192,15 @@ def _ask_locked(question, timeout):
         browser = connect_cdp(p, _cdp())
         studio_pages = [page for page in browser.contexts[0].pages
                         if 'studio.youtube.com' in page.url]
-        pg = studio_pages[-1] if studio_pages else None
+        pg = next((page for page in studio_pages if channel_id in page.url), None)
         created = False
         if pg is None:
+            pg = studio_pages[-1] if studio_pages else None
+        if pg is None:
             pg = browser.contexts[0].new_page()
-            pg.goto(STUDIO_URL, wait_until='domcontentloaded')
-            pg.wait_for_timeout(12000)
             created = True
         try:
+            _switch_account(pg, channel_id)
             _open_panel(pg)
             composer = pg.locator(COMPOSER).first
             composer.fill(question)
@@ -163,8 +211,13 @@ def _ask_locked(question, timeout):
                 if send.get_attribute('disabled') is None:
                     break
                 pg.wait_for_timeout(2000)
+            if send.get_attribute('disabled') is not None:
+                raise ManualSubmissionRequired('送信ボタンが有効になりませんでした')
             send.click()
-            return _wait_answer(pg, question, timeout)
+            answer = _wait_answer(pg, question, timeout)
+            if not answer:
+                raise ManualSubmissionRequired('返答を取得できませんでした', sent=True)
+            return answer
         finally:
             if created:
                 pg.close()
