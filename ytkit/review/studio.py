@@ -11,6 +11,8 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlparse
+
 from ytkit import cdp_lock
 
 STUDIO_URL = 'https://studio.youtube.com/'
@@ -36,9 +38,15 @@ def _switch_account(pg, channel_id):
     """対象チャンネルの Studio 画面へ移動し、URL で切り替えを確認する。"""
     pg.goto(_channel_url(channel_id), wait_until='domcontentloaded')
     pg.wait_for_timeout(12000)
-    if channel_id not in pg.url:
+    parsed = urlparse(pg.url)
+    host = parsed.hostname or ''
+    on_studio = (host == 'studio.youtube.com'
+                 or host.endswith('.studio.youtube.com'))
+    on_channel = f'/channel/{channel_id}/' in parsed.path
+    if not (on_studio and on_channel):
         raise ManualSubmissionRequired(
-            f'対象チャンネル（{channel_id}）に切り替わりませんでした')
+            f'対象チャンネル（{channel_id}）の Studio 画面に切り替わりませんでした。'
+            'ログインが必要な可能性があります')
 
 
 _port_cache = None

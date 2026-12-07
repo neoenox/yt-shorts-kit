@@ -175,9 +175,8 @@ def test_studio_channel_url():
         'https://studio.youtube.com/channel/UC123/analytics/hub_overview')
 
 
-def test_studio_switches_channel():
-    from ytkit.review import studio
-
+def _studio_switch_page(url_after):
+    """_switch_account 用の偽ページ。goto 後に url_after へ遷移したことにする。"""
     class Page:
         def __init__(self, url_after):
             self.url = 'https://studio.youtube.com/'
@@ -191,17 +190,55 @@ def test_studio_switches_channel():
         def wait_for_timeout(self, ms):
             pass
 
-    pg = Page('https://studio.youtube.com/channel/UC123/analytics/hub_overview')
+    return Page(url_after)
+
+
+def test_studio_switches_channel():
+    """正しい Studio チャンネル URL なら切り替え成功とみなす。"""
+    pg = _studio_switch_page('https://studio.youtube.com/channel/UC123/analytics/hub_overview')
     studio._switch_account(pg, 'UC123')
     assert pg.visited[0] == (studio._channel_url('UC123'), 'domcontentloaded')
 
-    wrong = Page('https://studio.youtube.com/channel/UC999/analytics/hub_overview')
+    wrong = _studio_switch_page('https://studio.youtube.com/channel/UC999/analytics/hub_overview')
     try:
         studio._switch_account(wrong, 'UC123')
     except studio.ManualSubmissionRequired as e:
-        assert 'チャンネル' in str(e)
+        assert '切り替わりませんでした' in str(e)
     else:
         raise AssertionError('ManualSubmissionRequired が出ない')
+
+
+def test_studio_switch_account_rejects_accountchooser_with_channel_id_in_query():
+    """ログイン画面の continue パラメータに ID があっても成功とみなさない。"""
+    login_url = ('https://accounts.google.com/v3/signin/accountchooser?continue='
+                 'https%3A%2F%2Fstudio.youtube.com%2Fchannel%2FUCN123%2Fanalytics%2Fhub_overview')
+    assert 'UCN123' in login_url  # 旧判定（URL 全体の部分文字列）なら通ってしまう
+    pg = _studio_switch_page(login_url)
+    try:
+        studio._switch_account(pg, 'UCN123')
+    except studio.ManualSubmissionRequired as e:
+        assert 'UCN123' in str(e)
+        assert '切り替わりませんでした' in str(e)
+        assert 'ログインが必要な可能性があります' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert pg.visited[0] == (studio._channel_url('UCN123'), 'domcontentloaded')
+
+
+def test_studio_switch_account_checks_host_and_accepts_subdomain():
+    """チャンネルパスがあっても別ホストは拒否し、Studio のサブドメインは許可する。"""
+    for url in ('https://www.youtube.com/channel/UC123/analytics/hub_overview',
+                'https://evil.example.com/channel/UC123/analytics/hub_overview'):
+        try:
+            studio._switch_account(_studio_switch_page(url), 'UC123')
+        except studio.ManualSubmissionRequired as e:
+            assert '切り替わりませんでした' in str(e)
+        else:
+            raise AssertionError(f'ManualSubmissionRequired が出ない: {url}')
+
+    pg = _studio_switch_page(
+        'https://foo.studio.youtube.com/channel/UC123/analytics/hub_overview')
+    studio._switch_account(pg, 'UC123')  # 例外を出さないこと
 
 
 def test_studio_ask_locked_selects_target_tab(monkeypatch):
