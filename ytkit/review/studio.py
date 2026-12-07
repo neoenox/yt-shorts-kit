@@ -11,6 +11,8 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlparse
+
 from ytkit import cdp_lock
 
 STUDIO_URL = 'https://studio.youtube.com/'
@@ -36,9 +38,15 @@ def _switch_account(pg, channel_id):
     """対象チャンネルの Studio 画面へ移動し、URL で切り替えを確認する。"""
     pg.goto(_channel_url(channel_id), wait_until='domcontentloaded')
     pg.wait_for_timeout(12000)
-    if channel_id not in pg.url:
+    parsed = urlparse(pg.url)
+    host = parsed.hostname or ''
+    on_studio = (host == 'studio.youtube.com'
+                 or host.endswith('.studio.youtube.com'))
+    on_channel = f'/channel/{channel_id}/' in parsed.path
+    if not (on_studio and on_channel):
         raise ManualSubmissionRequired(
-            f'対象チャンネル（{channel_id}）に切り替わりませんでした')
+            f'対象チャンネル（{channel_id}）の Studio 画面に切り替わりませんでした。'
+            'ログインが必要な可能性があります')
 
 
 _port_cache = None
@@ -96,25 +104,41 @@ def _body(pg):
     return target
 
 
+def _visible(locator):
+    """先頭だけでなく全一致を走査し、可視な最初の要素を返す。"""
+    for i in range(locator.count()):
+        item = locator.nth(i)
+        try:
+            if item.is_visible():
+                return item
+        except Exception:
+            continue
+    return None
+
+
 def _open_panel(pg):
     """Ask Studio パネルを開き、入力欄が出るまで待つ。"""
     pg.bring_to_front()
-    pg.wait_for_timeout(3000)
-    composer = pg.locator(COMPOSER)
-    if composer.count() and composer.first.is_visible():
-        return
-    header = pg.get_by_text(ASK_LABEL, exact=True)
-    if header.count() and header.first.is_visible():
-        header.first.click()
-    else:
-        # ラベルが無いのにクリックすると Playwright がタイムアウトし、
-        # 手動フォールバックまで届かないため、ここで直接委譲する。
-        raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
+    clicked = False
     end = time.time() + 60
     while time.time() < end:
-        if composer.count() and composer.first.is_visible():
-            pg.wait_for_timeout(2000)
+        composer = pg.locator(COMPOSER)
+        if _visible(composer) is not None:
             return
+        if not clicked:
+            # 実ページでは button "Ask Studio" が本来の開閉ボタン。
+            # 同文本の非表示要素（事前描画された見出しなど）を誤クリックしない。
+            target = _visible(pg.get_by_role('button', name=ASK_LABEL))
+            if target is None:
+                target = _visible(pg.get_by_text(ASK_LABEL, exact=True))
+            if target is not None:
+                try:
+                    target.click()
+                except Exception:
+                    # 可視でも他要素に隠れてクリックできない場合は待たず手動へ。
+                    raise ManualSubmissionRequired(
+                        'Ask Studio の入力欄が出ませんでした')
+                clicked = True
         pg.wait_for_timeout(1000)
     raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
 
@@ -202,7 +226,9 @@ def _ask_locked(question, channel_id, timeout):
         try:
             _switch_account(pg, channel_id)
             _open_panel(pg)
-            composer = pg.locator(COMPOSER).first
+            composer = _visible(pg.locator(COMPOSER))
+            if composer is None:
+                raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
             composer.fill(question)
             pg.wait_for_timeout(1000)
             send = pg.locator(SEND).first

@@ -2,7 +2,7 @@
 import json
 
 from ytkit.review import build_report, build_prompt, build_video_prompt, load_script
-from ytkit.review import browser, report
+from ytkit.review import browser, report, studio
 
 HONNOJI = {
     'title': 'テスト動画',
@@ -175,9 +175,8 @@ def test_studio_channel_url():
         'https://studio.youtube.com/channel/UC123/analytics/hub_overview')
 
 
-def test_studio_switches_channel():
-    from ytkit.review import studio
-
+def _studio_switch_page(url_after):
+    """_switch_account 用の偽ページ。goto 後に url_after へ遷移したことにする。"""
     class Page:
         def __init__(self, url_after):
             self.url = 'https://studio.youtube.com/'
@@ -191,17 +190,55 @@ def test_studio_switches_channel():
         def wait_for_timeout(self, ms):
             pass
 
-    pg = Page('https://studio.youtube.com/channel/UC123/analytics/hub_overview')
+    return Page(url_after)
+
+
+def test_studio_switches_channel():
+    """正しい Studio チャンネル URL なら切り替え成功とみなす。"""
+    pg = _studio_switch_page('https://studio.youtube.com/channel/UC123/analytics/hub_overview')
     studio._switch_account(pg, 'UC123')
     assert pg.visited[0] == (studio._channel_url('UC123'), 'domcontentloaded')
 
-    wrong = Page('https://studio.youtube.com/channel/UC999/analytics/hub_overview')
+    wrong = _studio_switch_page('https://studio.youtube.com/channel/UC999/analytics/hub_overview')
     try:
         studio._switch_account(wrong, 'UC123')
     except studio.ManualSubmissionRequired as e:
-        assert 'チャンネル' in str(e)
+        assert '切り替わりませんでした' in str(e)
     else:
         raise AssertionError('ManualSubmissionRequired が出ない')
+
+
+def test_studio_switch_account_rejects_accountchooser_with_channel_id_in_query():
+    """ログイン画面の continue パラメータに ID があっても成功とみなさない。"""
+    login_url = ('https://accounts.google.com/v3/signin/accountchooser?continue='
+                 'https%3A%2F%2Fstudio.youtube.com%2Fchannel%2FUCN123%2Fanalytics%2Fhub_overview')
+    assert 'UCN123' in login_url  # 旧判定（URL 全体の部分文字列）なら通ってしまう
+    pg = _studio_switch_page(login_url)
+    try:
+        studio._switch_account(pg, 'UCN123')
+    except studio.ManualSubmissionRequired as e:
+        assert 'UCN123' in str(e)
+        assert '切り替わりませんでした' in str(e)
+        assert 'ログインが必要な可能性があります' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert pg.visited[0] == (studio._channel_url('UCN123'), 'domcontentloaded')
+
+
+def test_studio_switch_account_checks_host_and_accepts_subdomain():
+    """チャンネルパスがあっても別ホストは拒否し、Studio のサブドメインは許可する。"""
+    for url in ('https://www.youtube.com/channel/UC123/analytics/hub_overview',
+                'https://evil.example.com/channel/UC123/analytics/hub_overview'):
+        try:
+            studio._switch_account(_studio_switch_page(url), 'UC123')
+        except studio.ManualSubmissionRequired as e:
+            assert '切り替わりませんでした' in str(e)
+        else:
+            raise AssertionError(f'ManualSubmissionRequired が出ない: {url}')
+
+    pg = _studio_switch_page(
+        'https://foo.studio.youtube.com/channel/UC123/analytics/hub_overview')
+    studio._switch_account(pg, 'UC123')  # 例外を出さないこと
 
 
 def test_studio_ask_locked_selects_target_tab(monkeypatch):
@@ -216,6 +253,9 @@ def test_studio_ask_locked_selects_target_tab(monkeypatch):
             def __init__(self, selector):
                 self.selector = selector
 
+            def is_visible(self):
+                return True
+
             def fill(self, text):
                 calls.append(('fill', self.selector, text))
 
@@ -225,13 +265,28 @@ def test_studio_ask_locked_selects_target_tab(monkeypatch):
             def click(self):
                 calls.append(('click', self.selector))
 
+        class FakeLocator:
+            def __init__(self, selector):
+                self.selector = selector
+
+            def count(self):
+                return 1
+
+            def nth(self, i):
+                assert i == 0
+                return FakeNode(self.selector)
+
+            @property
+            def first(self):
+                return FakeNode(self.selector)
+
         class FakePage:
             def __init__(self, url):
                 self.url = url
                 self.closed = False
 
             def locator(self, selector):
-                return type('Loc', (), {'first': FakeNode(selector)})()
+                return FakeLocator(selector)
 
             def wait_for_timeout(self, ms):
                 pass
@@ -308,6 +363,91 @@ def test_studio_ask_locked_selects_target_tab(monkeypatch):
     assert all(not p.closed for p in pages if p is not new_page)
     assert ('fill', studio.COMPOSER, 'テスト質問') in calls
     assert ('click', studio.SEND) in calls
+
+
+def test_studio_ask_locked_fills_visible_composer_not_first(monkeypatch):
+    """先頭の入力欄が非表示でも可視のほうへ入力し、TimeoutError を漏らさない。"""
+    import playwright.sync_api
+    from ytkit.review import browser, studio
+
+    _studio_fake_clock(monkeypatch)
+    calls = []
+
+    class ComposerNode:
+        def __init__(self, name, visible):
+            self.name = name
+            self._visible = visible
+
+        def is_visible(self):
+            return self._visible
+
+        def fill(self, text):
+            if not self._visible:
+                # 旧コードの .first.fill() 相当: 非表示要素では Playwright が待たされる。
+                raise playwright.sync_api.TimeoutError('element is not visible')
+            calls.append(('fill', self.name, text))
+
+    class ComposerLocator:
+        def __init__(self, nodes):
+            self._nodes = nodes
+
+        def count(self):
+            return len(self._nodes)
+
+        def nth(self, i):
+            return self._nodes[i]
+
+        @property
+        def first(self):
+            return self._nodes[0]
+
+    hidden = ComposerNode('hidden', False)
+    visible = ComposerNode('visible', True)
+
+    class SendNode:
+        def get_attribute(self, name):
+            assert name == 'disabled'
+            return None
+
+        def click(self):
+            calls.append(('click', 'send'))
+
+    class FakePage:
+        def __init__(self):
+            self.url = 'https://studio.youtube.com/channel/UC123/videos'
+            self.closed = False
+
+        def locator(self, selector):
+            if selector == studio.COMPOSER:
+                return ComposerLocator([hidden, visible])
+            assert selector == studio.SEND
+            return type('Loc', (), {'first': SendNode()})()
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    page = FakePage()
+    context = type('Ctx', (), {'pages': [page]})()
+    browser_obj = type('B', (), {'contexts': [context]})()
+
+    class FakePlaywright:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(playwright.sync_api, 'sync_playwright', FakePlaywright)
+    monkeypatch.setattr(browser, 'connect_cdp', lambda p, cdp: browser_obj)
+    monkeypatch.setattr(studio, '_open_chrome', lambda: None)
+    monkeypatch.setattr(studio, '_switch_account', lambda pg, cid: None)
+    monkeypatch.setattr(studio, '_open_panel', lambda pg: None)
+    monkeypatch.setattr(studio, '_wait_answer', lambda pg, asked, timeout: '回答')
+    assert studio._ask_locked('可視プロンプト', 'UC123', 30) == '回答'
+    assert calls == [('fill', 'visible', '可視プロンプト'), ('click', 'send')]
 
 
 def test_studio_cli_dry_run(tmp_path, capsys):
@@ -775,6 +915,122 @@ def test_submit_locked_waits_for_upload_before_prompt(tmp_path, monkeypatch):
     assert order == ['attach', 'set-files', 'wait-attach', 'enter', 'send']
 
 
+def _panel_fake(composer_at=None, role_visible=(), text_visible=()):
+    """_open_panel 用の偽ページ。composer_at 回目の待ちで入力欄が出る。"""
+    clicks = []
+
+    class Node:
+        def __init__(self, visible, name):
+            self._visible = visible
+            self.name = name
+
+        def is_visible(self):
+            return self._visible
+
+        def click(self):
+            clicks.append(self.name)
+
+    class Locator:
+        def __init__(self, nodes):
+            self._nodes = nodes
+
+        def count(self):
+            return len(self._nodes)
+
+        def nth(self, i):
+            return self._nodes[i]
+
+    class Composer:
+        def count(self):
+            return 1 if (composer_at is not None and page.ticks >= composer_at) else 0
+
+        def nth(self, i):
+            return Node(True, 'composer')
+
+    class Page:
+        def __init__(self):
+            self.ticks = 0
+
+        def bring_to_front(self):
+            pass
+
+        def wait_for_timeout(self, ms):
+            assert ms == 1000
+            self.ticks += 1
+
+        def locator(self, selector):
+            assert selector == studio.COMPOSER
+            return Composer()
+
+        def get_by_role(self, role, name=None):
+            assert (role, name) == ('button', studio.ASK_LABEL)
+            return Locator([Node(v, f'role{i}') for i, v in enumerate(role_visible)])
+
+        def get_by_text(self, text, exact=False):
+            assert (text, exact) == (studio.ASK_LABEL, True)
+            return Locator([Node(v, f'text{i}') for i, v in enumerate(text_visible)])
+
+    page = Page()
+    return page, clicks
+
+
+def _studio_fake_clock(monkeypatch):
+    """time.time() を呼ぶたびに進む偽時計（実時間は使わない）。"""
+    now = [0]
+
+    def fake_time():
+        now[0] += 1
+        return now[0]
+
+    monkeypatch.setattr(studio, 'time', type('T', (), {
+        'time': staticmethod(fake_time),
+    })())
+    return now
+
+
+def test_studio_open_panel_clicks_only_visible_ask_label(monkeypatch):
+    """先頭の同文本が非表示でも、可視な要素だけを1回だけクリックする。"""
+    _studio_fake_clock(monkeypatch)
+
+    # ボタンが無く、get_by_text の先頭が非表示 → 後の一致を1回だけクリック。
+    page, clicks = _panel_fake(composer_at=1, text_visible=(False, True))
+    studio._open_panel(page)
+    assert clicks == ['text1']
+    assert page.ticks == 1
+
+    # ボタンが可視なら、同文本ではなくボタンを1回だけクリック。
+    page, clicks = _panel_fake(composer_at=1, role_visible=(True,),
+                               text_visible=(False, True))
+    studio._open_panel(page)
+    assert clicks == ['role0']
+    assert page.ticks == 1
+
+
+def test_studio_open_panel_waits_for_slow_composer(monkeypatch):
+    """入力欄が数ポール後に出ても、再クリックせず待って成功する。"""
+    _studio_fake_clock(monkeypatch)
+    page, clicks = _panel_fake(composer_at=4, text_visible=(True,))
+    studio._open_panel(page)  # 例外を出さずに戻ること
+    assert page.ticks == 4
+    assert clicks == ['text0']
+
+
+def test_studio_open_panel_nothing_appears_fails_within_budget(monkeypatch):
+    """何も出ない場合は有限のポール回数で手動依頼に落とす。"""
+    now = _studio_fake_clock(monkeypatch)
+    page, clicks = _panel_fake(composer_at=None, role_visible=(False,),
+                               text_visible=(False, False))
+    try:
+        studio._open_panel(page)
+    except studio.ManualSubmissionRequired as e:
+        assert '入力欄' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+    assert clicks == []
+    assert 50 <= page.ticks < 200
+    assert now[0] < 200
+
+
 def test_studio_open_panel_timeout_asks_manual(monkeypatch):
     """ラベルはあるが入力欄が出ない場合は待機の末に手動依頼する。"""
     from ytkit.review import studio
@@ -782,6 +1038,10 @@ def test_studio_open_panel_timeout_asks_manual(monkeypatch):
     class Locator:
         def count(self):
             return 1
+
+        def nth(self, i):
+            assert i == 0
+            return self
 
         @property
         def first(self):
@@ -802,6 +1062,9 @@ def test_studio_open_panel_timeout_asks_manual(monkeypatch):
                 def count(self):
                     return 0
 
+                def nth(self, i):
+                    raise AssertionError('composer が無いのに nth が呼ばれた')
+
                 @property
                 def first(self):
                     return type('N', (), {
@@ -809,6 +1072,10 @@ def test_studio_open_panel_timeout_asks_manual(monkeypatch):
                     })()
 
             return MissingComposer()
+
+        def get_by_role(self, role, name=None):
+            assert (role, name) == ('button', studio.ASK_LABEL)
+            return type('Empty', (), {'count': lambda self: 0})()
 
         def get_by_text(self, text, exact=False):
             return Locator()
@@ -839,9 +1106,19 @@ def test_studio_open_panel_timeout_asks_manual(monkeypatch):
 
 
 def test_studio_open_panel_missing_label_asks_manual_without_click(monkeypatch, capsys):
-    """Ask Studio ラベルが無いときはクリックせず即座に手動依頼へフォールバックする。"""
+    """Ask Studio ラベルが無いときは何もクリックせず手動依頼へフォールバックする。"""
     import playwright.sync_api
     from ytkit.review import studio
+
+    now = [0]
+
+    def fake_time():
+        now[0] += 1
+        return now[0]
+
+    monkeypatch.setattr(studio, 'time', type('T', (), {
+        'time': staticmethod(fake_time),
+    })())
 
     clicks = []
 
@@ -857,6 +1134,9 @@ def test_studio_open_panel_missing_label_asks_manual_without_click(monkeypatch, 
         def count(self):
             return self._count
 
+        def nth(self, i):
+            return self
+
         def is_visible(self):
             return False
 
@@ -866,6 +1146,10 @@ def test_studio_open_panel_missing_label_asks_manual_without_click(monkeypatch, 
     class Page:
         def locator(self, selector):
             assert selector == studio.COMPOSER
+            return Node(0)
+
+        def get_by_role(self, role, name=None):
+            assert (role, name) == ('button', studio.ASK_LABEL)
             return Node(0)
 
         def get_by_text(self, text, exact=False):
@@ -899,6 +1183,100 @@ def test_studio_open_panel_missing_label_asks_manual_without_click(monkeypatch, 
     assert '--- プロンプトここから ---' in out
     assert 'UC123' in out
     assert '貼り付けて送信してください' in out
+
+
+def test_studio_click_timeout_falls_back_to_full_prompt(monkeypatch, capsys):
+    """可視ボタンの click が失敗しても traceback ではなく手動用プロンプトを出す。"""
+    import playwright.sync_api
+    from ytkit.review import browser, studio
+
+    _studio_fake_clock(monkeypatch)
+    clicks = []
+
+    class LabelLocator:
+        def count(self):
+            return 1
+
+        def nth(self, i):
+            assert i == 0
+            return self
+
+        def is_visible(self):
+            return True
+
+        def click(self):
+            clicks.append('click')
+            raise playwright.sync_api.TimeoutError('Timeout 30000ms exceeded')
+
+    class EmptyLocator:
+        def count(self):
+            return 0
+
+        def nth(self, i):
+            raise AssertionError('要素が無いのに nth が呼ばれた')
+
+    class FakePage:
+        def __init__(self):
+            self.url = 'https://studio.youtube.com/channel/UC123/videos'
+            self.closed = False
+
+        def bring_to_front(self):
+            pass
+
+        def locator(self, selector):
+            assert selector == studio.COMPOSER
+            return EmptyLocator()
+
+        def get_by_role(self, role, name=None):
+            assert (role, name) == ('button', studio.ASK_LABEL)
+            return LabelLocator()
+
+        def get_by_text(self, text, exact=False):
+            raise AssertionError('ボタンが見つかったので get_by_text は不要')
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    page = FakePage()
+    context = type('Ctx', (), {'pages': [page]})()
+    browser_obj = type('B', (), {'contexts': [context]})()
+
+    class FakePlaywright:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(playwright.sync_api, 'sync_playwright', FakePlaywright)
+    monkeypatch.setattr(browser, 'connect_cdp', lambda p, cdp: browser_obj)
+    monkeypatch.setattr(studio, '_open_chrome', lambda: None)
+    monkeypatch.setattr(studio, '_switch_account', lambda pg, cid: None)
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+
+    assert studio.ask('クリック失敗プロンプト') == ''
+    out = capsys.readouterr().out
+    assert clicks == ['click']
+    assert ('Ask Studio への質問を自動化できませんでした'
+            '（Ask Studio の入力欄が出ませんでした）。') in out
+    assert '--- プロンプトここから ---\nクリック失敗プロンプト\n--- プロンプトここまで ---' in out
+    assert 'Traceback' not in out
+
+    # click 以外の技術エラーは手動フォールバックに変換しない。
+    def boom():
+        raise playwright.sync_api.TimeoutError('bring_to_front failed')
+
+    page.bring_to_front = boom
+    try:
+        studio.ask('技術エラー用プロンプト')
+    except playwright.sync_api.TimeoutError:
+        pass
+    else:
+        raise AssertionError('TimeoutError が伝播しない')
+    assert '技術エラー用プロンプト' not in capsys.readouterr().out
 
 
 def test_ask_prints_prompt_on_manual_required(monkeypatch, capsys):
@@ -961,6 +1339,9 @@ def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
             def __init__(self, selector):
                 self.selector = selector
 
+            def is_visible(self):
+                return True
+
             def fill(self, text):
                 calls.append(('fill', self.selector, text))
 
@@ -970,13 +1351,28 @@ def test_studio_ask_locked_manual_fallbacks(monkeypatch, capsys):
             def click(self):
                 calls.append(('click', self.selector))
 
+        class FakeLocator:
+            def __init__(self, selector):
+                self.selector = selector
+
+            def count(self):
+                return 1
+
+            def nth(self, i):
+                assert i == 0
+                return FakeNode(self.selector)
+
+            @property
+            def first(self):
+                return FakeNode(self.selector)
+
         class FakePage:
             def __init__(self):
                 self.url = 'https://studio.youtube.com/channel/UC123/videos'
                 self.closed = False
 
             def locator(self, selector):
-                return type('Loc', (), {'first': FakeNode(selector)})()
+                return FakeLocator(selector)
 
             def wait_for_timeout(self, ms):
                 pass
