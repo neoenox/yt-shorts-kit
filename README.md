@@ -214,6 +214,8 @@ python -m ytkit.review studio --question-file question.md --channel-id UC... --s
 
 Ask Studio の入力欄が出ない、送信ボタンが有効にならない、ログイン・CAPTCHA・アカウント切り替えなど人の操作が必要、返答を取得できない、あるいは対象チャンネルに切り替わらないときは、自動送信を諦めてプロンプト全文を標準出力に表示し、対象チャンネルの Ask Studio に貼り付けて送信するよう依頼します（返答が取れない場合は送信済みかどうか先に画面で確認し、未送信のときだけ貼り付けてください）。このとき `ask_studio_<slug>.md` は作られず、CLI は終了コード 1 で終わります。
 
+実機の Ask Studio 操作は、ログイン済みの Chrome（Chrome 拡張の OpenCode browser）で行う。エージェントはこのブラウザを操作し、`STUDIO_PROFILE` の専用 CDP プロファイルへのログインをユーザーに求めない。CLI の自動送信を使う場合は、そのプロファイルで事前にログインしておくことが前提です。
+
 ## 動画アップロード
 
 `ytkit.upload` に、YouTube Studio へ動画をアップロードして**非公開**で保存する共通部品を置いています。公開は明示オプションのみです。アップロード先のチャンネル ID は `--channel-id` か `UPLOAD_CHANNEL_ID` で渡します（既定値は持ちません）。既存の `upload_short.py`（生CDP）は残してあります。
