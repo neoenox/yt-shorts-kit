@@ -110,7 +110,7 @@ def _open_panel(pg):
             pg.wait_for_timeout(2000)
             return
         pg.wait_for_timeout(1000)
-    raise TimeoutError('Ask Studio の入力欄が出ない')
+    raise ManualSubmissionRequired('Ask Studio の入力欄が出ませんでした')
 
 
 def _wait_answer(pg, asked, timeout):
@@ -152,7 +152,21 @@ def ask(question, channel_id=None, timeout=180, dry_run=False):
     if not cid:
         raise ValueError('--channel-id または STUDIO_CHANNEL_ID でチャンネルIDを指定してください')
     with cdp_lock.profile_lock(_profile_key()):
-        return _ask_locked(question, cid, timeout)
+        try:
+            return _ask_locked(question, cid, timeout)
+        except ManualSubmissionRequired as e:
+            print(_manual_message(question, str(e), cid))
+            return ''
+
+
+def _manual_message(question, reason, channel_id):
+    return '\n'.join([
+        f'Ask Studio にプロンプトを送信できませんでした（{reason}）。',
+        f'次のプロンプトを {channel_id} の Ask Studio に貼り付けて送信してください。',
+        '--- プロンプトここから ---',
+        question,
+        '--- プロンプトここまで ---',
+    ])
 
 
 def _ask_locked(question, channel_id, timeout):
@@ -184,8 +198,13 @@ def _ask_locked(question, channel_id, timeout):
                 if send.get_attribute('disabled') is None:
                     break
                 pg.wait_for_timeout(2000)
+            if send.get_attribute('disabled') is not None:
+                raise ManualSubmissionRequired('送信ボタンが有効になりませんでした')
             send.click()
-            return _wait_answer(pg, question, timeout)
+            answer = _wait_answer(pg, question, timeout)
+            if not answer:
+                raise ManualSubmissionRequired('返答を取得できませんでした')
+            return answer
         finally:
             if created:
                 pg.close()

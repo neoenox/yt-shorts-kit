@@ -773,3 +773,58 @@ def test_submit_locked_waits_for_upload_before_prompt(tmp_path, monkeypatch):
     answer = browser._submit_locked({}, 'google', 'prompt', 600, str(video), 3600)
     assert answer == '回答'
     assert order == ['attach', 'set-files', 'wait-attach', 'enter', 'send']
+
+
+def test_studio_open_panel_timeout_asks_manual(monkeypatch):
+    from ytkit.review import studio
+
+    class Locator:
+        def count(self):
+            return 0
+
+        @property
+        def first(self):
+            return self
+
+        def click(self):
+            pass
+
+    class Page:
+        def __init__(self):
+            self.ticks = 0
+
+        def locator(self, selector):
+            return Locator()
+
+        def get_by_text(self, text, exact=False):
+            return Locator()
+
+        def bring_to_front(self):
+            pass
+
+        def wait_for_timeout(self, ms):
+            self.ticks += 1
+
+    clock = iter([0, 0, 61])
+    monkeypatch.setattr(studio, 'time', type('T', (), {
+        'time': staticmethod(lambda: next(clock)),
+    })())
+    try:
+        studio._open_panel(Page())
+    except studio.ManualSubmissionRequired as e:
+        assert '入力欄' in str(e)
+    else:
+        raise AssertionError('ManualSubmissionRequired が出ない')
+
+
+def test_ask_prints_prompt_on_manual_required(monkeypatch, capsys):
+    from ytkit.review import studio
+    monkeypatch.setenv('STUDIO_CHANNEL_ID', 'UC123')
+    monkeypatch.setattr(studio, '_ask_locked',
+                        lambda q, cid, t: (_ for _ in ()).throw(
+                            studio.ManualSubmissionRequired('入力欄が出ない')))
+    assert studio.ask('手動用プロンプト') == ''
+    out = capsys.readouterr().out
+    assert '手動用プロンプト' in out
+    assert '貼り付けて送信してください' in out
+    assert 'UC123' in out
